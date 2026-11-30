@@ -2,7 +2,9 @@ package mb
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"io"
 	"net/http"
 	"path"
@@ -135,6 +137,19 @@ var resolveSecret atomic.Value
 // EnableResolver turns the storage-key route on with this secret ("" turns it off).
 func EnableResolver(secret string) { resolveSecret.Store(secret) }
 
+// publicVersionOf names the picture a visitor gets for this record: it changes when the file or the
+// crop changes, and not otherwise. The Worker keys its cache on it (and asks again on every request),
+// so a copy stored before a crop can never answer after it.
+func publicVersionOf(r *core.Record) string {
+	crop := ""
+	if c := cropOf(r); c != nil {
+		f := func(v float64) string { return strconv.FormatFloat(v, 'g', -1, 64) }
+		crop = f(c.X) + "," + f(c.Y) + "," + f(c.W) + "," + f(c.H)
+	}
+	sum := sha256.Sum256([]byte(r.GetString("image") + "|" + crop))
+	return hex.EncodeToString(sum[:8])
+}
+
 // handlePublicSrc tells the Cloudflare Worker where an image of a public board is stored, so the Worker
 // can resize it from the image bucket and the bytes never cross the home connection. The key is the way
 // to the original (it still holds GPS and camera data), so only a caller with the shared secret gets it:
@@ -151,9 +166,10 @@ func handlePublicSrc(e *core.RequestEvent) error {
 		return publicNotFound(e)
 	}
 	e.Response.Header().Set("Cache-Control", "no-store")
+	ver := publicVersionOf(r)
 	if cropOf(r) != nil {
 		// The bucket holds the whole original: the Worker must ask for the cropped file instead.
-		return e.JSON(http.StatusOK, map[string]string{"key": "", "thumb": ""})
+		return e.JSON(http.StatusOK, map[string]string{"key": "", "thumb": "", "ver": ver})
 	}
 	fsys, err := e.App.NewFilesystem()
 	if err != nil {
@@ -165,7 +181,7 @@ func handlePublicSrc(e *core.RequestEvent) error {
 	if ok, _ := fsys.Exists(thumb); !ok {
 		thumb = ""
 	}
-	return e.JSON(http.StatusOK, map[string]string{"key": r.BaseFilesPath() + "/" + r.GetString("image"), "thumb": thumb})
+	return e.JSON(http.StatusOK, map[string]string{"key": r.BaseFilesPath() + "/" + r.GetString("image"), "thumb": thumb, "ver": ver})
 }
 
 // handlePublicFile serves one image of a public board (?thumb=480x0 for the card thumbnail).

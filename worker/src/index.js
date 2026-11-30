@@ -31,6 +31,11 @@
 // visitor, and the raw bucket file is never served: if the resizer did not run (no cf-resized header)
 // the old path below is used. Without RESOLVE_SECRET or IMAGES, or when anything fails, the old
 // path (origin streams the cleaned file, then Cloudflare resizes it) answers.
+//
+// The same call returns `ver`, the version of the picture a visitor gets now (it changes with the crop).
+// It is asked on every image request, before the cache is read, and the cache key holds it: after an
+// owner crops an image, no copy stored earlier can answer. When the version cannot be confirmed (no
+// secret, error, timeout, an origin that sends none) the cache is neither read nor written.
 
 import { pickFormat } from './images.js';
 
@@ -39,6 +44,7 @@ export const TTL = 60;
 export const STALE = 3600;
 const RESOLVE_TIMEOUT_MS = 1500;
 const KEY = /^mbinspirations\/[A-Za-z0-9_.-]+(\/[A-Za-z0-9_.-]+)+$/;
+const VERSION = /^[A-Za-z0-9]{8,64}$/;
 const FILE_PATH = /^\/api\/mb\/public\/[^/]+\/files\/[^/]+$/;
 const BOARD_PATH = /^\/api\/mb\/public\/[^/]+$/;
 
@@ -122,12 +128,14 @@ function toOrigin(originUrl, request) {
 	return req;
 }
 
-/** Where an image is stored, asked of the origin with the shared secret. Null means "not available, use
- *  the old path": no secret, an error, a timeout, and also the resolver's 404, which is the same answer
- *  for a private board and for a backend whose secret differs. The old path asks the origin again and
- *  settles it (it answers 404 for a private board, the file for a public one). */
+/** What the origin says about one public image, asked with the shared secret: {key, thumb, ver}. `ver`
+ *  names the picture a visitor gets now (it changes with the crop), and the cache is keyed on it. `key`
+ *  is "" when the bucket must not be read (a cropped image). Null means "not available, use the old
+ *  path and do not cache": no secret, an error, a timeout, a missing version, and also the resolver's
+ *  404, which is the same answer for a private board and for a backend whose secret differs. The old
+ *  path asks the origin again and settles it (404 for a private board, the file for a public one). */
 async function resolveKey(env, pathname, fetch) {
-	if (!env.RESOLVE_SECRET || !env.IMAGES) return null;
+	if (!env.RESOLVE_SECRET) return null;
 	let res;
 	try {
 		res = await fetch(`${env.ORIGIN}${pathname}/src`, {
@@ -139,9 +147,11 @@ async function resolveKey(env, pathname, fetch) {
 	}
 	if (!res.ok) return null;
 	try {
-		const { key, thumb } = await res.json();
+		const { key, thumb, ver } = await res.json();
+		if (typeof ver !== 'string' || !VERSION.test(ver)) return null;
+		if (key === '') return { key: '', thumb: '', ver };
 		if (typeof key !== 'string' || !KEY.test(key) || key.includes('..')) return null;
-		return { key, thumb: typeof thumb === 'string' && KEY.test(thumb) && !thumb.includes('..') ? thumb : '' };
+		return { key, thumb: typeof thumb === 'string' && KEY.test(thumb) && !thumb.includes('..') ? thumb : '', ver };
 	} catch {
 		return null;
 	}
@@ -222,9 +232,12 @@ export async function handle(request, env, ctx, { fetch, cache, now = Date.now }
 	}
 
 	const accept = request.headers.get('accept');
-	// v=2: never read copies stored before public crops were enforced (they hold whole originals).
-	const key = new Request(`${env.ORIGIN}${url.pathname}?w=${target.width}&v=2`);
-	const hit = await cache.match(key);
+	// The origin names the current version of the picture (it changes with the crop) before the cache
+	// is read, and the key holds it: a copy stored before a crop can never answer after it. Without a
+	// confirmed version nothing is read from the cache or written to it.
+	const where = await resolveKey(env, url.pathname, fetch);
+	const key = where ? new Request(`${env.ORIGIN}${url.pathname}?w=${target.width}&ver=${where.ver}`) : null;
+	const hit = key ? await cache.match(key) : null;
 	if (hit) {
 		const age = ageOf(hit, now);
 		const type = hit.headers.get('content-type');
@@ -236,7 +249,7 @@ export async function handle(request, env, ctx, { fetch, cache, now = Date.now }
 			const copy = hit.clone();
 			refresh(key, ctx, async () => {
 				await markServed(cache, key, copy);
-				const out = await render(env, url, originUrl, target, accept, fetch);
+				const out = await render(env, originUrl, target, accept, fetch, where);
 				if (out.gone) await cache.delete(key);
 				else if (usable(out.res, accept)) await store(cache, key, out.res.body, out.res.headers.get('content-type') || 'application/octet-stream', now);
 			});
@@ -244,12 +257,13 @@ export async function handle(request, env, ctx, { fetch, cache, now = Date.now }
 		}
 	}
 
-	const out = await render(env, url, originUrl, target, accept, fetch);
+	const out = await render(env, originUrl, target, accept, fetch, where);
 	if (out.gone) return out.gone; // private or unknown: never cached, no retry
 	const res = out.res;
 	if (!res || !res.ok) return fetch(originUrl); // the resizer failed: serve the plain (stripped) file
 	if (!usable(res, accept)) return fetch(originUrl);
 	const type = res.headers.get('content-type') || 'application/octet-stream';
+	if (!key) return forBrowser(res.body, type, TTL);
 	ctx.waitUntil(store(cache, key, res.clone().body, type, now));
 	return forBrowser(res.body, type, TTL);
 }
@@ -261,9 +275,8 @@ function usable(res, accept) {
 
 /** Make one resized copy. {gone} is the origin's 404 (private or unknown); {res} may be null when no
  *  resizer answered. The bucket first, then the old path (origin streams the cleaned file). */
-async function render(env, url, originUrl, target, accept, fetch) {
-	const where = await resolveKey(env, url.pathname, fetch);
-	let res = where ? await resizeFromBucket(env, where, target, accept, fetch) : null;
+async function render(env, originUrl, target, accept, fetch, where) {
+	let res = where && where.key && env.IMAGES ? await resizeFromBucket(env, where, target, accept, fetch) : null;
 	if (!res) {
 		try {
 			// The format comes from the Accept header (see pickFormat): Cloudflare's "auto" keeps a PNG as PNG.

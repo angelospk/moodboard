@@ -343,3 +343,44 @@ func TestPublicBoardSendsRegionsInCropCoordinates(t *testing.T) {
 	}
 	t.Fatalf("image %s not on the board", id)
 }
+
+// The resolver tells the Worker which version of the public image is current: it changes with the
+// crop (and with a new file), and not otherwise, so the Worker can key its cache on it.
+func TestResolverVersionFollowsTheCrop(t *testing.T) {
+	f, id := croppedFixture(t)
+	mb.EnableResolver("s3cret")
+	t.Cleanup(func() { mb.EnableResolver("") })
+	ver := func() string {
+		w := f.e.rawWith("GET", "/api/mb/public/"+f.projA+"/files/"+id+"/src", map[string]string{"X-MB-Resolve": "s3cret"})
+		if w.Code != 200 {
+			t.Fatalf("resolve: %d %s", w.Code, w.Body.String())
+		}
+		var got struct{ Ver string }
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		return got.Ver
+	}
+	v1 := ver()
+	if len(v1) < 8 {
+		t.Fatalf("version %q is missing or too short", v1)
+	}
+	if again := ver(); again != v1 {
+		t.Fatalf("version changed with no edit: %q then %q", v1, again)
+	}
+	if code, out := f.e.json("PATCH", "/api/collections/inspirations/records/"+id, f.aTok, map[string]any{"crop": map[string]float64{"x": 0, "y": 0, "w": 0.5, "h": 1}}); code != 200 {
+		t.Fatalf("patch crop: %d %s", code, out)
+	}
+	mb.WaitThumbs()
+	v2 := ver()
+	if v2 == v1 {
+		t.Fatalf("version %q did not change with the crop", v2)
+	}
+	// An uncropped image has a version too (the Worker will not cache an answer without one).
+	if code, out := f.e.json("PATCH", "/api/collections/inspirations/records/"+id, f.aTok, map[string]any{"crop": nil}); code != 200 {
+		t.Fatalf("clear crop: %d %s", code, out)
+	}
+	if v3 := ver(); v3 == "" || v3 == v1 || v3 == v2 {
+		t.Fatalf("version %q after clearing the crop (earlier %q, %q)", v3, v1, v2)
+	}
+}

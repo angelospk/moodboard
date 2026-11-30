@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { acceptsType, handle, parseTarget, STALE } from '../src/index.js';
 
 const FILE = 'https://moodboard-api.haroldpoi.dev/api/mb/public/proj1/files/ins1';
-const ENV = { ORIGIN: 'https://moodboard-api.haroldpoi.dev' };
+const ENV = { ORIGIN: 'https://moodboard-api.haroldpoi.dev', RESOLVE_SECRET: 's3cret' };
 
 /** A fake Cache API: stores by URL. */
 function fakeCache() {
@@ -22,6 +22,8 @@ function setup(originResponses) {
 	const calls = [];
 	const queue = Array.isArray(originResponses) ? [...originResponses] : [originResponses];
 	const fetch = async (input, init) => {
+		// The version check (one call per image request) is not an origin call these tests count.
+		if (String(input.url ?? input).endsWith('/src')) return new Response(JSON.stringify({ key: '', thumb: '', ver: 'ver00001' }), { status: 200 });
 		calls.push({ url: String(input.url ?? input), init });
 		const next = queue.length > 1 ? queue.shift() : queue[0];
 		return typeof next === 'function' ? next() : next.clone();
@@ -83,8 +85,8 @@ describe('handle', () => {
 		expect(calls[0].init.headers.accept).toBe('image/avif,image/webp');
 		expect(deps.cache.m.size).toBe(1);
 		expect([...deps.cache.m.keys()][0]).toContain('w=1600');
-		// v=2: copies stored before public crops were enforced (whole originals) are never read.
-		expect([...deps.cache.m.keys()][0]).toContain('v=2');
+		// The key holds the version the origin named: a copy stored before a crop change is never read.
+		expect([...deps.cache.m.keys()][0]).toContain('ver=ver00001');
 	});
 
 	it('serves the second request from the cache without calling the origin', async () => {
