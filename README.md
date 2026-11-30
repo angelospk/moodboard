@@ -190,7 +190,9 @@ Create an invite code in the admin UI (collection `invites`, `uses_left` ≥ 1) 
 
 ```bash
 cd server && go test ./...          # rules, invites, routes, MCP, import
-cd web && npx vitest run            # builds ../server and runs it: data helpers and realtime
+cd web && npm test                  # vitest; builds ../server and runs it: data helpers and realtime
+cd extension && npm test            # pure unit tests, no browser
+cd worker && npm test               # Cloudflare Worker
 cd web && npm run check             # svelte-check
 cd extension && npm run check
 ```
