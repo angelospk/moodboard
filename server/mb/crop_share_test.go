@@ -8,6 +8,7 @@ import (
 	"image/gif"
 	_ "image/jpeg"
 	_ "image/png"
+	"os"
 	"strings"
 	"testing"
 
@@ -382,5 +383,32 @@ func TestResolverVersionFollowsTheCrop(t *testing.T) {
 	}
 	if v3 := ver(); v3 == "" || v3 == v1 || v3 == v2 {
 		t.Fatalf("version %q after clearing the crop (earlier %q, %q)", v3, v1, v2)
+	}
+}
+
+// An AVIF is an allowed upload type: its public crop must work too, with no pixel from the cut-out half.
+func TestPublicCropOfAnAVIF(t *testing.T) {
+	avif, err := os.ReadFile("testdata/halves.avif") // 200x100, left half red, right half blue
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newShareFixture(t)
+	f.set(t, map[string]any{"public": true})
+	owner, err := f.e.app.FindRecordById("inspirations", f.insA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := f.e.uploadImage(f.aTok, map[string]string{
+		"user_id":    owner.GetString("user_id"),
+		"project_id": f.projA,
+		"crop":       `{"x":0.5,"y":0,"w":0.5,"h":1}`,
+	}, avif)
+	base := "/api/mb/public/" + f.projA + "/files/" + r.Id
+	for _, u := range []string{base, base + "?thumb=480x0", base + "?thumb=hi"} {
+		img := decoded(t, f.e, u)
+		noRed(t, u, img)
+	}
+	if b := decoded(t, f.e, base).Bounds(); b.Dx() != 100 || b.Dy() != 100 {
+		t.Fatalf("cropped AVIF is %dx%d, want 100x100", b.Dx(), b.Dy())
 	}
 }

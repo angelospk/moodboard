@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/disintegration/imaging"
+	_ "github.com/gen2brain/avif" // AVIF is an allowed upload type: the public crop must decode it
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tools/filesystem"
 )
