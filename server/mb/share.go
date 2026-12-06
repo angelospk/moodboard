@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"path"
 	"strconv"
+	"sync"
 	"sync/atomic"
 
 	"github.com/pocketbase/dbx"
@@ -146,7 +147,9 @@ func publicVersionOf(r *core.Record) string {
 		f := func(v float64) string { return strconv.FormatFloat(v, 'g', -1, 64) }
 		crop = f(c.X) + "," + f(c.Y) + "," + f(c.W) + "," + f(c.H)
 	}
-	sum := sha256.Sum256([]byte(r.GetString("image") + "|" + crop))
+	// "v2": answers stored before the Worker stopped resizing AVIF and GIF originals from the bucket
+	// (see stillOriginal) must not answer again.
+	sum := sha256.Sum256([]byte("v2|" + r.GetString("image") + "|" + crop))
 	return hex.EncodeToString(sum[:8])
 }
 
@@ -176,12 +179,55 @@ func handlePublicSrc(e *core.RequestEvent) error {
 		return e.InternalServerError("", err)
 	}
 	defer fsys.Close()
+	key := r.BaseFilesPath() + "/" + r.GetString("image")
+	// Only a still JPEG, PNG or WebP: Cloudflare delivers a large animation without transforming it,
+	// and this server, not Cloudflare, cleans the metadata of the other formats (handlePublicFile).
+	if !stillOriginal(fsys, key) {
+		return e.JSON(http.StatusOK, map[string]string{"key": "", "thumb": "", "ver": ver})
+	}
 	// The thumbnail only if it exists: making one here would wait for the decode slot.
 	thumb := thumbKeyOf(r)
 	if ok, _ := fsys.Exists(thumb); !ok {
 		thumb = ""
 	}
-	return e.JSON(http.StatusOK, map[string]string{"key": r.BaseFilesPath() + "/" + r.GetString("image"), "thumb": thumb, "ver": ver})
+	return e.JSON(http.StatusOK, map[string]string{"key": key, "thumb": thumb, "ver": ver})
+}
+
+// stillKinds remembers stillOriginal by storage key: a stored file never changes under its key.
+var stillKinds = struct {
+	sync.Mutex
+	m map[string]bool
+}{m: map[string]bool{}}
+
+// stillOriginal reports whether the stored file is a still JPEG, PNG or WebP (by its first bytes).
+// An error reads as false: the Worker then asks this server for a clean copy.
+func stillOriginal(fsys *filesystem.System, key string) bool {
+	stillKinds.Lock()
+	still, ok := stillKinds.m[key]
+	stillKinds.Unlock()
+	if ok {
+		return still
+	}
+	rd, err := fsys.GetReader(key)
+	if err != nil {
+		return false
+	}
+	head := make([]byte, 21)
+	n, err := io.ReadFull(rd, head)
+	rd.Close()
+	if err != nil && err != io.ErrUnexpectedEOF {
+		return false
+	}
+	head = head[:n]
+	// An animated WebP has a VP8X chunk with the animation flag (0x02).
+	still = IsStrippable(head) && !(len(head) == 21 && string(head[12:16]) == "VP8X" && head[20]&0x02 != 0)
+	stillKinds.Lock()
+	if len(stillKinds.m) >= 10000 {
+		stillKinds.m = map[string]bool{}
+	}
+	stillKinds.m[key] = still
+	stillKinds.Unlock()
+	return still
 }
 
 // handlePublicFile serves one image of a public board (?thumb=480x0 for the card thumbnail).
@@ -231,7 +277,7 @@ func handlePublicFile(e *core.RequestEvent) error {
 		}
 		// Not a format StripImageMeta cleans (AVIF, GIF): send a re-encoded copy of the whole image
 		// (it holds no metadata), never the file as it is. No copy, no image (fail closed).
-		k, err := ensureCrop(e.App, fsys, r, &cropRect{X: 0, Y: 0, W: 1, H: 1}, false, e.Request.Context().Done())
+		k, err := ensureCrop(e.App, fsys, r, fullCrop, false, e.Request.Context().Done())
 		if err != nil || k == "" {
 			return publicNotFound(e)
 		}

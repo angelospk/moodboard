@@ -236,7 +236,12 @@ func orientationOf(b []byte) int {
 	return 0
 }
 
-// pruneCrops removes the stored copies of every crop but the record's current one.
+// fullCrop is the "crop" of the whole image: handlePublicFile serves its copy for an original it cannot
+// clean (AVIF, GIF).
+var fullCrop = &cropRect{X: 0, Y: 0, W: 1, H: 1}
+
+// pruneCrops removes the stored copies of every crop but the record's current one, and keeps the clean
+// copy of the whole current file (it changes only with the file, not with an edit of the record).
 func pruneCrops(app core.App, r *core.Record) error {
 	r, err := app.FindRecordById(r.Collection(), r.Id) // the latest crop, not the one when the change was queued
 	if err != nil {
@@ -256,12 +261,13 @@ func pruneCrops(app core.App, r *core.Record) error {
 		keep = cropKeyOf(r, c)
 		keepThumbs = path.Dir(cropThumbKeyOf(keep)) + "/"
 	}
+	full := cropKeyOf(r, fullCrop)
 	for _, o := range objs {
 		// Only files inside a crops_<name>/ folder; an uploaded original may itself be named crops_*.
 		if !strings.Contains(strings.TrimPrefix(o.Key, r.BaseFilesPath()+"/"), "/") {
 			continue
 		}
-		if keep != "" && (o.Key == keep || strings.HasPrefix(o.Key, keepThumbs)) {
+		if keep != "" && (o.Key == keep || strings.HasPrefix(o.Key, keepThumbs)) || o.Key == full {
 			continue
 		}
 		if err := fsys.Delete(o.Key); err != nil {
