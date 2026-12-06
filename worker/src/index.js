@@ -38,6 +38,7 @@
 // secret, error, timeout, an origin that sends none) the cache is neither read nor written.
 
 import { pickFormat } from './images.js';
+import { srcToken } from './sign.js';
 
 export const TTL = 60;
 /** How long past TTL an old copy may still be served once, while a fresh one is fetched in the background. */
@@ -161,9 +162,12 @@ async function resolveKey(env, pathname, fetch) {
  *  this client can decode (otherwise the answer could be the raw original). */
 async function resizeFromBucket(env, where, target, accept, fetch) {
 	const src = target.width === 480 && where.thumb ? where.thumb : where.key;
+	const path = '/' + src.split('/').map(encodeURIComponent).join('/');
+	// The image Worker on IMAGES may require a pass (signed mode): the stable source token of this file.
+	const pass = env.IMAGE_SIGN_SECRET ? `?src=${await srcToken(env.IMAGE_SIGN_SECRET, path)}` : '';
 	let res;
 	try {
-		res = await fetch(`${env.IMAGES}/${src.split('/').map(encodeURIComponent).join('/')}`, {
+		res = await fetch(`${env.IMAGES}${path}${pass}`, {
 			headers: { accept: accept || '*/*' },
 			cf: {
 				image: {

@@ -264,17 +264,61 @@ export function forgetFileToken(pb: PocketBase) {
 	}
 }
 
+/** Signatures for CDN image urls ("exp=..&sig=.."), by backend, user and record id. */
+const imageSigs = new Map<string, { query: string; exp: number }>();
+const MAX_SIGN_IDS = 2000;
+
+/** The server's signatures for these records' CDN urls (see server/mb/imagesign.go), from memory
+ *  while they have more than an hour left. A record without one (signing off on the server, an
+ *  older server, an error) is left out: its plain url works as long as the image Worker does not
+ *  require signatures. */
+async function signedQueries(pb: PocketBase, ids: string[]): Promise<Record<string, string>> {
+	const prefix = `${pb.baseURL}:${pb.authStore?.record?.id ?? ''}:`;
+	const out: Record<string, string> = {};
+	const missing: string[] = [];
+	for (const id of ids) {
+		const hit = imageSigs.get(prefix + id);
+		if (hit && hit.exp * 1000 - Date.now() > 3600_000) out[id] = hit.query;
+		else missing.push(id);
+	}
+	try {
+		for (let i = 0; i < missing.length; i += MAX_SIGN_IDS) {
+			const got = await pb.send<Record<string, string>>('/api/mb/images/signed', {
+				method: 'POST',
+				body: { ids: missing.slice(i, i + MAX_SIGN_IDS) }
+			});
+			for (const [id, query] of Object.entries(got ?? {})) {
+				const exp = Number(new URLSearchParams(query).get('exp'));
+				if (!exp) continue;
+				imageSigs.set(prefix + id, { query, exp });
+				out[id] = query;
+			}
+		}
+	} catch {
+		/* plain urls for the rest */
+	}
+	return out;
+}
+
 /** Image URL per `image_path`, all with the same cached file token. */
 export async function imageUrls(pb: PocketBase, rows: Inspiration[]): Promise<Record<string, string>> {
 	if (!rows.length) return {};
 	const cdn = cdnFor(pb);
 	// CDN urls carry no token, so a failed token request cannot hide the images.
 	const token = cdn ? '' : await fileToken(pb);
+	const sigs = cdn ? await signedQueries(pb, [...new Set(rows.filter((r) => r.image_path).map((r) => r.id))]) : {};
 	const out: Record<string, string> = {};
 	for (const r of rows) {
-		if (r.image_path) out[r.image_path] = imageUrl(pb, r, token, cdn);
+		if (r.image_path) out[r.image_path] = imageUrl(pb, r, token, cdn, sigs[r.id]);
 	}
 	return out;
+}
+
+/** A CDN url with another size; its signature (exp, sig) stays. */
+function withWidth(url: string, w: string): string {
+	const u = new URL(url);
+	u.searchParams.set('w', w);
+	return u.toString();
 }
 
 /** The 480px-wide thumbnail of a server image URL; other URLs (local blob: previews) stay as they are. */
@@ -283,7 +327,7 @@ export function thumbUrl(url: string | null | undefined, cdn = IMAGE_CDN): strin
 	if (!/^https?:/.test(url)) return url;
 	if (cdn && url.startsWith(`${cdn}/`)) {
 		// The image Worker on the CDN resizes the stored file and sends AVIF or WebP (see worker/src/images.js).
-		return `${url.split('?')[0]}?w=480`;
+		return withWidth(url, '480');
 	}
 	const u = new URL(url);
 	u.searchParams.set('thumb', '480x0');
@@ -295,17 +339,24 @@ export function thumbUrl(url: string | null | undefined, cdn = IMAGE_CDN): strin
 export function hiResUrl(url: string | null | undefined, cdn = IMAGE_CDN): string | null {
 	if (!url) return null;
 	if (!/^https?:/.test(url)) return url;
-	if (cdn && url.startsWith(`${cdn}/`)) return `${url.split('?')[0]}?w=4096`;
+	if (cdn && url.startsWith(`${cdn}/`)) return withWidth(url, '4096');
 	const u = new URL(url);
 	if (/\/api\/mb\/public\/[^/]+\/files\/[^/]+$/.test(u.pathname)) u.searchParams.set('thumb', 'hi');
 	else u.searchParams.delete('thumb');
 	return u.toString();
 }
 
-export function imageUrl(pb: PocketBase, r: Pick<Inspiration, 'id' | 'image_path'>, token: string, cdn = cdnFor(pb)): string {
-	// The CDN (Cloudflare R2) serves the file by its unguessable path: no token, no API call.
+export function imageUrl(
+	pb: PocketBase,
+	r: Pick<Inspiration, 'id' | 'image_path'>,
+	token: string,
+	cdn = cdnFor(pb),
+	signed?: string
+): string {
+	// The CDN (Cloudflare R2) serves the file by its unguessable path: no file token. `signed` is the
+	// server's "exp=..&sig=.." for it, which the image Worker can require (see signedQueries).
 	// ?w=2048: the image Worker sends it at most 2048 px wide, as AVIF or WebP (about 15x smaller than a PNG).
-	if (cdn) return `${cdn}/mbinspirations/${r.id}/${encodeURIComponent(r.image_path)}?w=2048`;
+	if (cdn) return `${cdn}/mbinspirations/${r.id}/${encodeURIComponent(r.image_path)}?w=2048${signed ? `&${signed}` : ''}`;
 	return pb.files.getURL({ id: r.id, collectionName: 'inspirations' }, r.image_path, { token });
 }
 

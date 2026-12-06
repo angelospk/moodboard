@@ -49,6 +49,7 @@ func Register(app core.App) {
 		g.POST("/inspirations/{id}/copy", handleCopy)
 		g.POST("/positions", handleSavePositions)
 		g.POST("/positions/delete", handleDeletePositions)
+		g.POST("/images/signed", handleSignedImages)
 		bindSemanticRoutes(g)
 		bindSummaryRoutes(g)
 		bindShare(se)

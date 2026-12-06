@@ -163,6 +163,31 @@ sends AVIF, WebP or JPEG by the Accept header, cached for a year. A 2.1 MB PNG b
 115 KB (2048 px) as AVIF. Past the 5,000 monthly transformations, or on any error, the stored file is served.
 The VPS-made `thumbs_*` files are only used for the public board and for local servers.
 
+**Signed image URLs (off by default).** Without them, anyone who has an image URL (copied address,
+history, logs) can open it for good, including the original without `?w=`. With them on, the image
+Worker answers 403 to any request without a valid signature. The app asks
+`POST /api/mb/images/signed {ids}` (owner's images only) and adds `&exp=..&sig=..` to each CDN URL:
+`sig` is base64url(HMAC-SHA256(secret, "<path>\n<exp>")), valid 12-24 hours and the same for 12 hours,
+so the browser keeps reusing the image. A signed answer is `private, max-age=<time left, at most a day>`.
+The resizer's own request back to the bucket, and the public Worker's request to it, carry a fixed
+per-file token (`?src=`, never sent to a browser), so a new signature never counts as a new image
+transformation. Public boards do not use these URLs and keep working. To turn it on, in this order:
+
+1. Make a random secret: `openssl rand -base64 32`.
+2. Backend: add `MB_IMAGE_SIGN_SECRET=<secret>` to `~/.local/share/moodboard/ai.env`, then `server/deploy.sh`.
+   The app now gets signed URLs (a server without the secret answers `{}`, and the app uses plain URLs).
+3. Both Workers: `cd worker && npx wrangler secret put IMAGE_SIGN_SECRET -c wrangler.images.jsonc` and
+   `npx wrangler secret put IMAGE_SIGN_SECRET`, then deploy both (`npx wrangler deploy -c wrangler.images.jsonc`,
+   `npx wrangler deploy`).
+4. Check in the Cloudflare dashboard that the bucket `moodboard-images` has no public `r2.dev` URL and
+   no other custom domain (they would skip the Worker).
+5. Switch it on: add `"vars": { "REQUIRE_SIGNED": "1" }` to `worker/wrangler.images.jsonc` and deploy it
+   again. Check: an image URL without `exp`/`sig` gives 403; the app and a public board `/s/<id>` still
+   show images. To switch it off, remove the var and deploy.
+
+URLs from before step 5 stop working, but copies already in a browser's cache stay there until they end
+(up to a year, as before).
+
 ## Develop
 
 Requirements: Go 1.27+, Node 22.
