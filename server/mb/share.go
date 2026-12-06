@@ -229,6 +229,13 @@ func handlePublicFile(e *core.RequestEvent) error {
 		if served, err := serveClean(e, fsys, key); served {
 			return err
 		}
+		// Not a format StripImageMeta cleans (AVIF, GIF): send a re-encoded copy of the whole image
+		// (it holds no metadata), never the file as it is. No copy, no image (fail closed).
+		k, err := ensureCrop(e.App, fsys, r, &cropRect{X: 0, Y: 0, W: 1, H: 1}, false, e.Request.Context().Done())
+		if err != nil || k == "" {
+			return publicNotFound(e)
+		}
+		key, download = k, "image"+path.Ext(k)
 	}
 	if err := fsys.Serve(e.Response, e.Request, key, download); err != nil {
 		return publicNotFound(e)

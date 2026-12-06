@@ -11,6 +11,7 @@ import (
 	"image/png"
 	"io"
 	"mime/multipart"
+	"os"
 	"strings"
 	"testing"
 
@@ -455,5 +456,35 @@ func TestStripImageMetaPNGAndWebPKeepRotation(t *testing.T) {
 	w2 := strip(t, file2)
 	if bytes.Contains(w2, []byte("EXIF")) || w2[12+8]&0x08 != 0 {
 		t.Fatalf("orientation 1: no EXIF chunk, flag cleared")
+	}
+}
+
+// An AVIF original is not a format StripImageMeta cleans. A public board must never send it as it is
+// (it may carry Exif/GPS in its metadata boxes): it sends a re-encoded copy instead (fail closed).
+func TestPublicBoardNeverServesAnAVIFAsItIs(t *testing.T) {
+	avif, err := os.ReadFile("testdata/halves.avif")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A trailing box with a sentinel stands for the Exif/XMP boxes a phone writes; decoders skip it.
+	payload := []byte("SECRET-GPS-LAT-37.97")
+	box := binary.BigEndian.AppendUint32(nil, uint32(8+len(payload)))
+	dirty := append(append(append([]byte{}, avif...), append(box, "free"...)...), payload...)
+	f := newShareFixture(t)
+	alice, _ := f.e.app.FindAuthRecordByEmail("users", "alice@x.gr")
+	id := f.e.uploadFile(f.aTok, map[string]string{"user_id": alice.Id, "project_id": f.projA}, "phone.avif", "image/avif", dirty)
+	mb.WaitThumbs()
+	f.set(t, map[string]any{"public": true})
+
+	base := "/api/mb/public/" + f.projA + "/files/" + id
+	for _, u := range []string{base, base + "?thumb=hi", base + "?thumb=480x0"} {
+		w := f.e.raw("GET", u)
+		if w.Code != 200 {
+			t.Fatalf("%s: %d", u, w.Code)
+		}
+		secretFree(t, u, w.Body.Bytes())
+		if _, _, err := image.Decode(bytes.NewReader(w.Body.Bytes())); err != nil {
+			t.Fatalf("%s: not an image: %v", u, err)
+		}
 	}
 }
