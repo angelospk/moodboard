@@ -1,11 +1,8 @@
 // Signed image URLs. The backend (server/mb/imagesign.go) knows who may see an image; it gives the app
-// URLs that carry exp (unix seconds) and sig = base64url(HMAC-SHA256(secret, "<path>\n<exp>")). The
-// image Worker checks them, so a copied URL stops working when exp passes.
-//
-// The source token (src = base64url(HMAC-SHA256(secret, "<path>\nsrc"))) never reaches a browser: the
-// Workers put it on their own requests to the bucket, which Cloudflare's resizer sends back through
-// the image Worker. It does not change with exp, so a new signature never counts as a new image
-// transformation.
+// URLs that carry exp (unix seconds) and sig = base64url(HMAC-SHA256(secret, "<path>\n<exp>")), where
+// <path> is the decoded path ("/mbinspirations/<id>/<stored name>"). The image Worker checks them, so a
+// copied URL stops working when exp passes. There is no pass that does not expire: the Worker reads the
+// bucket itself (see images.js), so no Worker-made URL with a pass in it can end up in a log.
 
 const enc = new TextEncoder();
 
@@ -25,11 +22,6 @@ export async function signPath(secret, path, exp) {
 	return b64url(await hmac(secret, `${path}\n${exp}`));
 }
 
-/** The source token of a URL path (Worker-to-bucket requests only). */
-export async function srcToken(secret, path) {
-	return b64url(await hmac(secret, `${path}\nsrc`));
-}
-
 /** Constant-time compare of two strings of the same alphabet. */
 function same(a, b) {
 	if (typeof a !== 'string' || a.length !== b.length) return false;
@@ -38,15 +30,19 @@ function same(a, b) {
 	return d === 0;
 }
 
-/** How the request may pass: { exp } for a valid browser signature, { src: true } for a valid source
- *  token, null otherwise (no secret, missing, wrong, or expired). */
+/** { exp } for a valid, unexpired browser signature of this path; null otherwise (no secret, missing,
+ *  wrong, expired, a malformed path, or a `src` parameter: the old source token is refused). */
 export async function checkSigned(secret, url, nowMs) {
-	if (!secret) return null;
-	const src = url.searchParams.get('src');
-	if (src !== null) return same(src, await srcToken(secret, url.pathname)) ? { src: true } : null;
+	if (!secret || url.searchParams.has('src')) return null;
 	const exp = url.searchParams.get('exp');
 	const sig = url.searchParams.get('sig');
 	if (!exp || !/^\d{1,12}$/.test(exp) || !sig) return null;
 	if (Number(exp) * 1000 <= nowMs) return null;
-	return same(sig, await signPath(secret, url.pathname, exp)) ? { exp: Number(exp) } : null;
+	let path;
+	try {
+		path = decodeURIComponent(url.pathname);
+	} catch {
+		return null;
+	}
+	return same(sig, await signPath(secret, path, exp)) ? { exp: Number(exp) } : null;
 }

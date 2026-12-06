@@ -10,11 +10,18 @@ import (
 	"moodboard/server/mb"
 )
 
-// The same vector is pinned in worker/test/signed.test.js: the backend signs, the Worker checks.
+// The same vectors are pinned in worker/test/signed.test.js: the backend signs, the Worker checks.
+// The signed path is the storage key, not a URL encoding of it: Go and the browser encode names
+// differently (url.PathEscape keeps "+" and "&", encodeURIComponent does not), and the Worker decodes
+// the path before it checks.
 func TestSignImagePathMatchesTheWorker(t *testing.T) {
-	got := mb.SignImagePath("s3cret", "/mbinspirations/rec1abc/image_x1.png", 2000000000)
-	if want := "XSI1j8_g5X2dIQ1ElQnfbGJ-PobMk3Io9bPTNDVfBcs"; got != want {
-		t.Fatalf("signature %q, want %q", got, want)
+	for path, want := range map[string]string{
+		"/mbinspirations/rec1abc/image_x1.png":  "XSI1j8_g5X2dIQ1ElQnfbGJ-PobMk3Io9bPTNDVfBcs",
+		"/mbinspirations/rec1abc/a+b (1)&c.png": "O1SMBjm8RSOIVCM2620Nx3wBRO2GPoOPefGIeBPWRKc",
+	} {
+		if got := mb.SignImagePath("s3cret", path, 2000000000); got != want {
+			t.Fatalf("%s: signature %q, want %q", path, got, want)
+		}
 	}
 }
 
@@ -53,7 +60,8 @@ func TestSignedImageURLs(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		q, err := url.ParseQuery(got[id])
+		// Keyed by the signed file ("<id>/<file>"): after the file is replaced, the app must not reuse it.
+		q, err := url.ParseQuery(got[id+"/"+rec.GetString("image")])
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -65,6 +73,23 @@ func TestSignedImageURLs(t *testing.T) {
 		if want := mb.SignImagePath("s3cret", "/mbinspirations/"+id+"/"+rec.GetString("image"), exp); q.Get("sig") != want {
 			t.Fatalf("sig %q, want %q", q.Get("sig"), want)
 		}
+	}
+
+	// A stored name with characters Go and the browser encode differently ("+", "&", a space; an
+	// imported record may have one) is signed as it is stored.
+	odd := "a+b (1)&c.png"
+	if _, err := e.app.DB().NewQuery("UPDATE inspirations SET image = {:n} WHERE id = {:id}").Bind(map[string]any{"n": odd, "id": f.insA}).Execute(); err != nil {
+		t.Fatal(err)
+	}
+	_, out = e.json("POST", route, f.aTok, map[string]any{"ids": []string{f.insA}})
+	got = nil
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatal(err)
+	}
+	q, _ := url.ParseQuery(got[f.insA+"/"+odd])
+	exp, _ := strconv.ParseInt(q.Get("exp"), 10, 64)
+	if want := mb.SignImagePath("s3cret", "/mbinspirations/"+f.insA+"/"+odd, exp); q.Get("sig") != want || want == "" {
+		t.Fatalf("odd name: %s", out)
 	}
 
 	// Another user gets nothing for alice's images.

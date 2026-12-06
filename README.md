@@ -165,27 +165,33 @@ The VPS-made `thumbs_*` files are only used for the public board and for local s
 
 **Signed image URLs (off by default).** Without them, anyone who has an image URL (copied address,
 history, logs) can open it for good, including the original without `?w=`. With them on, the image
-Worker answers 403 to any request without a valid signature. The app asks
-`POST /api/mb/images/signed {ids}` (owner's images only) and adds `&exp=..&sig=..` to each CDN URL:
-`sig` is base64url(HMAC-SHA256(secret, "<path>\n<exp>")), valid 12-24 hours and the same for 12 hours,
-so the browser keeps reusing the image. A signed answer is `private, max-age=<time left, at most a day>`.
-The resizer's own request back to the bucket, and the public Worker's request to it, carry a fixed
-per-file token (`?src=`, never sent to a browser), so a new signature never counts as a new image
-transformation. Public boards do not use these URLs and keep working. To turn it on, in this order:
+Worker answers 403 to any request without a valid signature. The app (built with `VITE_IMAGE_SIGNED=1`)
+asks `POST /api/mb/images/signed {ids}` (owner's images only; answer `{"<id>/<file>": "exp=..&sig=.."}`)
+and adds `&exp=..&sig=..` to each CDN URL: `sig` is base64url(HMAC-SHA256(secret, "<path>\n<exp>")) of
+the decoded path `/mbinspirations/<id>/<stored name>`, valid 12-24 hours and the same for 12 hours, so the
+browser keeps reusing the image. A signed answer is `private, max-age=<time left, at most a day>,
+must-revalidate`. In signed mode the image Worker reads the stored file itself and resizes it with the
+Images binding `TRANSFORM` (billed like before: each file and size once a month); no URL with a lasting
+pass exists. Public boards do not use these URLs and keep working; their Worker then gets 403 from the
+bucket and uses the origin path (the VPS sends the cleaned file). To turn it on, in this order:
 
 1. Make a random secret: `openssl rand -base64 32`.
 2. Backend: add `MB_IMAGE_SIGN_SECRET=<secret>` to `~/.local/share/moodboard/ai.env`, then `server/deploy.sh`.
-   The app now gets signed URLs (a server without the secret answers `{}`, and the app uses plain URLs).
-3. Both Workers: `cd worker && npx wrangler secret put IMAGE_SIGN_SECRET -c wrangler.images.jsonc` and
-   `npx wrangler secret put IMAGE_SIGN_SECRET`, then deploy both (`npx wrangler deploy -c wrangler.images.jsonc`,
-   `npx wrangler deploy`).
-4. Check in the Cloudflare dashboard that the bucket `moodboard-images` has no public `r2.dev` URL and
+   The route now signs (a server without the secret answers `{}`).
+3. Image Worker: `cd worker && npx wrangler secret put IMAGE_SIGN_SECRET -c wrangler.images.jsonc`, and add
+   `"images": { "binding": "TRANSFORM" }` to `worker/wrangler.images.jsonc` (without the binding a signed
+   request gets the stored file unresized).
+4. Web app: build and deploy it with `VITE_IMAGE_SIGNED=1`. Without it the app asks for no signatures
+   (no extra request on a page load).
+5. Check in the Cloudflare dashboard that the bucket `moodboard-images` has no public `r2.dev` URL and
    no other custom domain (they would skip the Worker).
-5. Switch it on: add `"vars": { "REQUIRE_SIGNED": "1" }` to `worker/wrangler.images.jsonc` and deploy it
-   again. Check: an image URL without `exp`/`sig` gives 403; the app and a public board `/s/<id>` still
-   show images. To switch it off, remove the var and deploy.
+6. Switch it on: add `"vars": { "REQUIRE_SIGNED": "1" }` to `worker/wrangler.images.jsonc` and deploy it
+   (`npx wrangler deploy -c wrangler.images.jsonc`). Check: an image URL without `exp`/`sig` gives 403; the
+   app and a public board `/s/<id>` still show images. Optional: remove `"IMAGES"` from the vars of
+   `worker/wrangler.jsonc` and deploy it, so the public Worker does not try the bucket first (one 403 per
+   cold image). To switch it off, remove the var and deploy.
 
-URLs from before step 5 stop working, but copies already in a browser's cache stay there until they end
+URLs from before step 6 stop working, but copies already in a browser's cache stay there until they end
 (up to a year, as before).
 
 ## Develop

@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"net/http"
-	"net/url"
 	"strconv"
 	"sync/atomic"
 	"time"
@@ -39,7 +38,10 @@ func SignImagePath(secret, path string, exp int64) string {
 	return base64.RawURLEncoding.EncodeToString(m.Sum(nil))
 }
 
-// handleSignedImages answers {id: "exp=..&sig=.."} for the caller's own images among the asked ids.
+// handleSignedImages answers {"<id>/<file>": "exp=..&sig=.."} for the caller's own images among the
+// asked ids. The key names the file, so the app never puts an old file's signature on a new file.
+// The signed path is the storage key as it is (not URL-encoded): the Worker decodes the request path
+// before it checks, so any encoding of the name passes.
 func handleSignedImages(e *core.RequestEvent) error {
 	var body struct {
 		Ids []string `json:"ids"`
@@ -70,8 +72,8 @@ func handleSignedImages(e *core.RequestEvent) error {
 	}
 	exp := (time.Now().Unix()/signStep + 2) * signStep
 	for _, r := range rows {
-		path := "/mbinspirations/" + url.PathEscape(r.Id) + "/" + url.PathEscape(r.Image)
-		out[r.Id] = "exp=" + strconv.FormatInt(exp, 10) + "&sig=" + SignImagePath(secret, path, exp)
+		path := "/mbinspirations/" + r.Id + "/" + r.Image
+		out[r.Id+"/"+r.Image] = "exp=" + strconv.FormatInt(exp, 10) + "&sig=" + SignImagePath(secret, path, exp)
 	}
 	e.Response.Header().Set("Cache-Control", "no-store")
 	return e.JSON(http.StatusOK, out)

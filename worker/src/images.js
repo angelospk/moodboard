@@ -8,11 +8,13 @@
 // as it is. A request without ?w, or for any other path, goes to R2 unchanged.
 //
 // Signed mode (REQUIRE_SIGNED=1, secret IMAGE_SIGN_SECRET; see sign.js): every request needs a valid,
-// unexpired signature for its path, or the source token the Workers use themselves; anything else gets
-// 403 and never reaches R2. The browser may keep a signed answer only until the signature ends (at
-// most a day), and no shared cache may keep it. Off (the default), nothing changes.
+// unexpired signature for its path; anything else gets 403 and never reaches R2. The Worker reads the
+// stored file itself (its own subrequest goes to the bucket, not through this Worker again) and resizes
+// it with the Images binding TRANSFORM, so no source URL with a pass in it exists. The browser may keep
+// a signed answer only until the signature ends (at most a day), and no shared cache may keep it.
+// Off (the default), nothing changes.
 
-import { checkSigned, srcToken } from './sign.js';
+import { checkSigned } from './sign.js';
 
 /** Does the Accept header name this media type itself, with q above 0? A wildcard (image/*, a
  *  Safari header that also matches AVIF) does not count: only a named type proves support. */
@@ -50,36 +52,47 @@ const MAX_PRIVATE_AGE = 86400;
 
 const denied = () => new Response('Forbidden', { status: 403, headers: { 'cache-control': 'no-store' } });
 
-/** The answer with private caching that ends with the signature. A source-token answer goes only to
- *  the resizer: it keeps R2's headers, so Cloudflare may keep the resized copy as before. */
+/** The answer with private caching that ends with the signature (must-revalidate: no reuse past it). */
 function privately(res, pass, nowMs) {
-	if (!pass.exp) return res;
 	const headers = new Headers(res.headers);
 	const left = Math.min(MAX_PRIVATE_AGE, Math.max(0, pass.exp - Math.floor(nowMs / 1000)));
-	headers.set('cache-control', `private, max-age=${left}`);
+	headers.set('cache-control', `private, max-age=${left}, must-revalidate`);
 	return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
 }
 
-export async function handle(request, { fetch, env = {}, now = Date.now }) {
+async function handleSigned(request, { fetch, env, now }) {
 	const url = new URL(request.url);
-	const signed = env.REQUIRE_SIGNED === '1';
-	let pass = null;
-	if (signed) {
-		pass = await checkSigned(env.IMAGE_SIGN_SECRET, url, now());
-		if (!pass) return denied();
+	const pass = await checkSigned(env.IMAGE_SIGN_SECRET, url, now());
+	if (!pass) return denied();
+	const target = request.method === 'GET' ? parseTarget(url) : null;
+	if (!target) return privately(await fetch(request), pass, now());
+	const origin = new URL(url);
+	origin.search = '';
+	const accept = request.headers.get('accept') || '*/*';
+	const stored = await fetch(origin, { headers: { accept } });
+	const type = stored.headers.get('content-type') || '';
+	if (!env.TRANSFORM || !stored.ok || !type.startsWith('image/')) return privately(stored, pass, now());
+	try {
+		const out = await env.TRANSFORM.input(stored.body)
+			.transform({ width: target.width, fit: 'scale-down' })
+			.output({ format: `image/${pickFormat(request.headers.get('accept'))}`, quality: target.quality });
+		const headers = new Headers({ 'content-type': out.contentType(), vary: 'Accept', 'access-control-allow-origin': '*' });
+		return privately(new Response(out.image(), { status: 200, headers }), pass, now());
+	} catch {
+		// e.g. the free transformation quota is used up: the stored file (its body was read, so ask again)
+		return privately(await fetch(origin, { headers: { accept } }), pass, now());
 	}
+}
+
+export async function handle(request, { fetch, env = {}, now = Date.now }) {
+	if (env.REQUIRE_SIGNED === '1') return handleSigned(request, { fetch, env, now });
+	const url = new URL(request.url);
 	const target = request.method === 'GET' ? parseTarget(url) : null;
 	// A request from the resizer itself must reach R2 as it is (no loop).
-	if (!target || /image-resizing/.test(request.headers.get('via') || '')) {
-		const res = await fetch(request);
-		return signed ? privately(res, pass, now()) : res;
-	}
+	if (!target || /image-resizing/.test(request.headers.get('via') || '')) return fetch(request);
 
 	const origin = new URL(url);
 	origin.search = '';
-	// The resizer fetches the source through this Worker again: it needs a pass, one that stays the same
-	// for every signature (a changing URL would count as a new image transformation each time).
-	if (signed) origin.searchParams.set('src', await srcToken(env.IMAGE_SIGN_SECRET, url.pathname));
 	const accept = request.headers.get('accept') || '*/*';
 	const format = pickFormat(request.headers.get('accept'));
 	let res = null;
@@ -93,16 +106,12 @@ export async function handle(request, { fetch, env = {}, now = Date.now }) {
 	}
 	const type = res?.headers.get('content-type') || '';
 	if (res && res.status === 404) return res;
-	if (!res || !res.ok || !type.startsWith('image/')) {
-		const stored = await fetch(origin, { headers: { accept } });
-		return signed ? privately(stored, pass, now()) : stored;
-	}
+	if (!res || !res.ok || !type.startsWith('image/')) return fetch(origin, { headers: { accept } });
 	const headers = new Headers(res.headers);
-	if (!signed) headers.set('cache-control', CACHE);
+	headers.set('cache-control', CACHE);
 	headers.set('vary', 'Accept');
 	headers.set('access-control-allow-origin', '*');
-	const out = new Response(res.body, { status: 200, headers });
-	return signed ? privately(out, pass, now()) : out;
+	return new Response(res.body, { status: 200, headers });
 }
 
 export default {

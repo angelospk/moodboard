@@ -6,7 +6,8 @@
 	import type { Crop, Region } from '#lib/types.js';
 	import { cropAspect, placementStyle, validCrop } from '#lib/crop.js';
 	import { svgPoints } from '#lib/shape.js';
-	import { hiResUrl, thumbUrl } from '#lib/inspirations.js';
+	import { hiResUrl, renewedUrl, thumbUrl } from '#lib/inspirations.js';
+	import { pb } from '#lib/pb.js';
 	import { clampPan, DBLCLICK_ZOOM, loupeView, MAX_ZOOM, panBy, pinchView, pixelCap, RESET, wheelFactor, zoomAt, zoomTo, type View } from '#lib/zoom.js';
 	import { Prefetcher } from '#lib/prefetch.js';
 	interface Props {
@@ -73,6 +74,16 @@
 	let wantHi = $state(false);
 	let hiLoaded = $state('');
 	const hiReady = $derived(!!hiSrc && hiLoaded === hiSrc);
+	/** The url the large copy loads from: hiSrc, with a new signature when the old one has ended
+	 *  (a tab left open past it). Empty until known. */
+	let hiUrl = $state('');
+	$effect(() => {
+		const want = wantHi && hiSrc && hiSrc !== src ? hiSrc : '';
+		if (!want) return;
+		void renewedUrl(pb, want).then((u) => {
+			if (hiSrc === want) hiUrl = u;
+		});
+	});
 	/** Pixel width of the large copy once it has loaded (0 before). */
 	let hiNatural = $state(0);
 	/** Pixel width of the shown image; it is the largest copy when there is no separate one. */
@@ -109,7 +120,7 @@
 		if (!loupe || !lastPtr || !layer || !stage) return null;
 		// The stage is the crop window: the loupe shows nothing outside it.
 		const l = loupeView(lastPtr.x, lastPtr.y, layer.getBoundingClientRect(), stage.getBoundingClientRect(), LOUPE, LOUPE_MAG);
-		return { ...l, cx: lastPtr.x, cy: lastPtr.y, img: hiReady && hiSrc ? hiSrc : src };
+		return { ...l, cx: lastPtr.x, cy: lastPtr.y, img: hiReady && hiUrl ? hiUrl : src };
 	});
 
 	// A smaller window (rotation, resize) must not leave the picture panned off the stage.
@@ -238,6 +249,7 @@
 			wantHi = loupeOn || loupeKey;
 			hiNatural = 0;
 			hiLoaded = '';
+			hiUrl = '';
 			hiFailed = false;
 			pastCap = false;
 			shownAt = performance.now();
@@ -468,11 +480,11 @@
 							mainNatural = (e.currentTarget as HTMLImageElement).naturalWidth;
 							loadedSrc = src ?? '';
 						}} onerror={() => (loadedSrc = src ?? '')} {@attach measure} />
-						{#if wantHi && hiSrc && hiSrc !== src}
+						{#if wantHi && hiSrc && hiSrc !== src && hiUrl}
 							<img
 								class="hi"
 								class:ready={hiReady}
-								src={hiSrc}
+								src={hiUrl}
 								alt=""
 								aria-hidden="true"
 								draggable="false"

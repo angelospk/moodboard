@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import { handle } from '../src/index.js';
-import { srcToken } from '../src/sign.js';
 
 const ORIGIN = 'https://moodboard-api.haroldpoi.dev';
 const IMAGES = 'https://images.haroldpoi.dev';
@@ -66,10 +65,10 @@ describe('public image from the image bucket', () => {
 		expect(deps.cache.m.size).toBe(1);
 	});
 
-	it('with the image signing secret, asks the bucket with the source token of that file (the image Worker may require it)', async () => {
+	it('never puts a pass to the bucket in the URL, also when the signing secret is set (a logged URL would open the original)', async () => {
 		const { calls, deps } = net();
 		await run(get(FILE, { accept: 'image/webp' }), { ...ENV, IMAGE_SIGN_SECRET: 'sign-secret' }, deps);
-		expect(calls[1].url).toBe(`${IMAGES}/${KEY}?src=${await srcToken('sign-secret', '/' + KEY)}`);
+		expect(calls[1].url).toBe(`${IMAGES}/${KEY}`);
 	});
 
 	it('resizes a thumbnail from the stored thumbnail file, or from the original when there is none', async () => {

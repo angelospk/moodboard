@@ -264,34 +264,42 @@ export function forgetFileToken(pb: PocketBase) {
 	}
 }
 
-/** Signatures for CDN image urls ("exp=..&sig=.."), by backend, user and record id. */
+/** Signed image urls (see server/mb/imagesign.go) are off unless the build sets VITE_IMAGE_SIGNED=1:
+ *  only then does the app ask the server for signatures, so a page load makes no extra request. */
+export const SIGNED_IMAGES: boolean = import.meta.env.VITE_IMAGE_SIGNED === '1';
+
+/** Signatures for CDN image urls ("exp=..&sig=.."), by backend, user and file ("<id>/<image_path>"). */
 const imageSigs = new Map<string, { query: string; exp: number }>();
 const MAX_SIGN_IDS = 2000;
 
-/** The server's signatures for these records' CDN urls (see server/mb/imagesign.go), from memory
- *  while they have more than an hour left. A record without one (signing off on the server, an
- *  older server, an error) is left out: its plain url works as long as the image Worker does not
- *  require signatures. */
-async function signedQueries(pb: PocketBase, ids: string[]): Promise<Record<string, string>> {
+type SignRow = Pick<Inspiration, 'id' | 'image_path'>;
+
+/** The server's signatures for these records' CDN urls, by "<id>/<image_path>", from memory while
+ *  they have more than an hour left. The key names the file, so a replaced file never gets the old
+ *  file's signature. A file without one (signing off on the server, an older server, an error) is
+ *  left out: its plain url works as long as the image Worker does not require signatures. */
+async function signedQueries(pb: PocketBase, rows: SignRow[]): Promise<Record<string, string>> {
 	const prefix = `${pb.baseURL}:${pb.authStore?.record?.id ?? ''}:`;
 	const out: Record<string, string> = {};
-	const missing: string[] = [];
-	for (const id of ids) {
-		const hit = imageSigs.get(prefix + id);
-		if (hit && hit.exp * 1000 - Date.now() > 3600_000) out[id] = hit.query;
-		else missing.push(id);
+	const missing = new Set<string>();
+	for (const r of rows) {
+		const file = `${r.id}/${r.image_path}`;
+		const hit = imageSigs.get(prefix + file);
+		if (hit && hit.exp * 1000 - Date.now() > 3600_000) out[file] = hit.query;
+		else missing.add(r.id);
 	}
+	const ids = [...missing];
 	try {
-		for (let i = 0; i < missing.length; i += MAX_SIGN_IDS) {
+		for (let i = 0; i < ids.length; i += MAX_SIGN_IDS) {
 			const got = await pb.send<Record<string, string>>('/api/mb/images/signed', {
 				method: 'POST',
-				body: { ids: missing.slice(i, i + MAX_SIGN_IDS) }
+				body: { ids: ids.slice(i, i + MAX_SIGN_IDS) }
 			});
-			for (const [id, query] of Object.entries(got ?? {})) {
+			for (const [file, query] of Object.entries(got ?? {})) {
 				const exp = Number(new URLSearchParams(query).get('exp'));
 				if (!exp) continue;
-				imageSigs.set(prefix + id, { query, exp });
-				out[id] = query;
+				imageSigs.set(prefix + file, { query, exp });
+				out[file] = query;
 			}
 		}
 	} catch {
@@ -301,17 +309,39 @@ async function signedQueries(pb: PocketBase, ids: string[]): Promise<Record<stri
 }
 
 /** Image URL per `image_path`, all with the same cached file token. */
-export async function imageUrls(pb: PocketBase, rows: Inspiration[]): Promise<Record<string, string>> {
+export async function imageUrls(pb: PocketBase, rows: Inspiration[], signed = SIGNED_IMAGES): Promise<Record<string, string>> {
 	if (!rows.length) return {};
 	const cdn = cdnFor(pb);
 	// CDN urls carry no token, so a failed token request cannot hide the images.
 	const token = cdn ? '' : await fileToken(pb);
-	const sigs = cdn ? await signedQueries(pb, [...new Set(rows.filter((r) => r.image_path).map((r) => r.id))]) : {};
+	const sigs = cdn && signed ? await signedQueries(pb, rows.filter((r) => r.image_path)) : {};
 	const out: Record<string, string> = {};
 	for (const r of rows) {
-		if (r.image_path) out[r.image_path] = imageUrl(pb, r, token, cdn, sigs[r.id]);
+		if (r.image_path) out[r.image_path] = imageUrl(pb, r, token, cdn, sigs[`${r.id}/${r.image_path}`]);
 	}
 	return out;
+}
+
+/** A signed CDN url that ends within 5 minutes (a tab left open), with a new signature; any other url
+ *  as it is, with no request. Used before the viewer loads a size it has not loaded yet. */
+export async function renewedUrl(pb: PocketBase, url: string, now = Date.now()): Promise<string> {
+	if (!/^https?:/.test(url)) return url;
+	const u = new URL(url);
+	const exp = Number(u.searchParams.get('exp'));
+	const m = /^\/mbinspirations\/([^/]+)\/([^/]+)$/.exec(u.pathname);
+	if (!exp || !m || exp * 1000 - now > 300_000) return url;
+	let row: SignRow;
+	try {
+		row = { id: m[1], image_path: decodeURIComponent(m[2]) };
+	} catch {
+		return url;
+	}
+	const query = (await signedQueries(pb, [row]))[`${row.id}/${row.image_path}`];
+	if (!query) return url;
+	const fresh = new URLSearchParams(query);
+	u.searchParams.set('exp', fresh.get('exp') ?? '');
+	u.searchParams.set('sig', fresh.get('sig') ?? '');
+	return u.toString();
 }
 
 /** A CDN url with another size; its signature (exp, sig) stays. */

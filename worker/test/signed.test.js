@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { handle } from '../src/images.js';
-import { signPath, srcToken } from '../src/sign.js';
+import { signPath } from '../src/sign.js';
 
 // The same vectors are pinned in server/mb/imagesign_test.go: the backend signs, the Worker checks.
 const SECRET = 's3cret';
@@ -8,9 +8,34 @@ const PATH = '/mbinspirations/rec1abc/image_x1.png';
 const FILE = 'https://images.haroldpoi.dev' + PATH;
 const EXP = 2_000_000_000;
 const SIG = 'XSI1j8_g5X2dIQ1ElQnfbGJ-PobMk3Io9bPTNDVfBcs';
-const SRC = 'kyahh_pkgsXZ41u9Iw6VbakHQkRwE5edY1F6cWoYiM4';
+// The source token of round 1 (HMAC of "<path>\nsrc"): it never expired, so it must not pass any more.
+const OLD_SRC = 'kyahh_pkgsXZ41u9Iw6VbakHQkRwE5edY1F6cWoYiM4';
 const NOW = (EXP - 10_000) * 1000; // 10,000 s before the signature ends
-const ENV = { IMAGE_SIGN_SECRET: SECRET, REQUIRE_SIGNED: '1' };
+
+/** A stand-in for the Images binding: records each call, answers with the asked format. */
+function transformer({ fail = false } = {}) {
+	const calls = [];
+	return {
+		calls,
+		input(stream) {
+			const call = { stream, transforms: [] };
+			calls.push(call);
+			return {
+				transform(t) {
+					call.transforms.push(t);
+					return this;
+				},
+				async output(o) {
+					call.output = o;
+					if (fail) throw new Error('quota');
+					return { contentType: () => o.format, image: () => new Response('SMALL').body, response: () => new Response('SMALL') };
+				}
+			};
+		}
+	};
+}
+const env = (over = {}) => ({ IMAGE_SIGN_SECRET: SECRET, REQUIRE_SIGNED: '1', TRANSFORM: transformer(), ...over });
+const ENV = env();
 
 const get = (url, headers = {}) => new Request(url, { headers });
 const img = (type = 'image/avif') => new Response('IMG', { status: 200, headers: { 'content-type': type } });
@@ -30,7 +55,19 @@ function setup(env, ...responses) {
 describe('signatures', () => {
 	it('match the backend: HMAC-SHA256 of "<path>\\n<exp>", base64url', async () => {
 		expect(await signPath(SECRET, PATH, EXP)).toBe(SIG);
-		expect(await srcToken(SECRET, PATH)).toBe(SRC);
+		expect(await signPath(SECRET, '/mbinspirations/rec1abc/a+b (1)&c.png', EXP)).toBe('O1SMBjm8RSOIVCM2620Nx3wBRO2GPoOPefGIeBPWRKc');
+	});
+
+	it('are checked on the decoded path, so the browser\'s encoding of a name passes (the backend signs the stored name)', async () => {
+		const sig = 'O1SMBjm8RSOIVCM2620Nx3wBRO2GPoOPefGIeBPWRKc';
+		const name = encodeURIComponent('a+b (1)&c.png');
+		const { deps } = setup(ENV, img('image/png'));
+		const res = await handle(get(`https://images.haroldpoi.dev/mbinspirations/rec1abc/${name}?w=480&exp=${EXP}&sig=${sig}`), deps);
+		expect(res.status).toBe(200);
+		const bad = setup(ENV, img('image/png'));
+		const broken = await handle(get(`https://images.haroldpoi.dev/mbinspirations/rec1abc/%E0%A4%A?w=480&exp=${EXP}&sig=${sig}`), bad.deps);
+		expect(broken.status).toBe(403);
+		expect(bad.calls).toHaveLength(0);
 	});
 });
 
@@ -47,6 +84,8 @@ describe('signed mode (REQUIRE_SIGNED=1)', () => {
 			`${FILE}?w=480&exp=${NOW / 1000 - 1}&sig=${late}`,
 			`${FILE}?w=480&exp=${EXP}`,
 			`${FILE}?src=wrong`,
+			`${FILE}?src=${OLD_SRC}`,
+			`${FILE}?w=480&src=${OLD_SRC}`,
 			'https://images.haroldpoi.dev/mbinspirations/rec1abc/thumbs_a/480x0_a'
 		]) {
 			const { calls, deps } = setup(ENV, img());
@@ -57,11 +96,13 @@ describe('signed mode (REQUIRE_SIGNED=1)', () => {
 		}
 	});
 
-	it('a forged Via header does not skip the check', async () => {
-		const { calls, deps } = setup(ENV, img());
-		const res = await handle(get(FILE, { via: '1.1 image-resizing' }), deps);
-		expect(res.status).toBe(403);
-		expect(calls).toHaveLength(0);
+	it('a forged Via header does not skip the check, not even with the old source token', async () => {
+		for (const url of [FILE, `${FILE}?src=${OLD_SRC}`]) {
+			const { calls, deps } = setup(ENV, img());
+			const res = await handle(get(url, { via: '1.1 image-resizing' }), deps);
+			expect(res.status, url).toBe(403);
+			expect(calls, url).toHaveLength(0);
+		}
 	});
 
 	it('fails closed when the secret is missing', async () => {
@@ -71,15 +112,23 @@ describe('signed mode (REQUIRE_SIGNED=1)', () => {
 		expect(calls).toHaveLength(0);
 	});
 
-	it('resizes a signed request from a stable source URL and lets only this browser keep it until the signature ends', async () => {
-		const { calls, deps } = setup(ENV, img());
+	it('resizes a signed request with the Images binding from the bucket file, never through a public source URL', async () => {
+		const t = transformer();
+		const { calls, deps } = setup(env({ TRANSFORM: t }), img('image/png'));
 		const res = await handle(get(`${FILE}?w=480&exp=${EXP}&sig=${SIG}`, { accept: 'image/avif' }), deps);
 		expect(res.status).toBe(200);
-		expect(res.headers.get('cache-control')).toBe('private, max-age=10000');
+		expect(await res.text()).toBe('SMALL');
+		expect(res.headers.get('content-type')).toBe('image/avif');
+		// Only this browser keeps it, and only until the signature ends: no reuse past it, not even offline.
+		expect(res.headers.get('cache-control')).toBe('private, max-age=10000, must-revalidate');
+		expect(res.headers.get('vary')).toBe('Accept');
+		// One read of the stored file (this Worker's own subrequest goes to the bucket), no cf.image.
 		expect(calls).toHaveLength(1);
-		// No exp/sig in the source URL: a new signature must not count as a new transformation.
-		expect(calls[0].url).toBe(`${FILE}?src=${SRC}`);
-		expect(calls[0].init.cf.image.width).toBe(480);
+		expect(calls[0].url).toBe(FILE);
+		expect(calls[0].init?.cf).toBeUndefined();
+		expect(t.calls).toHaveLength(1);
+		expect(t.calls[0].transforms).toEqual([{ width: 480, fit: 'scale-down' }]);
+		expect(t.calls[0].output).toEqual({ format: 'image/avif', quality: 75 });
 	});
 
 	it('caps the browser time at one day', async () => {
@@ -87,33 +136,31 @@ describe('signed mode (REQUIRE_SIGNED=1)', () => {
 		const sig = await signPath(SECRET, PATH, far);
 		const { deps } = setup(ENV, img());
 		const res = await handle(get(`${FILE}?w=2048&exp=${far}&sig=${sig}`), deps);
-		expect(res.headers.get('cache-control')).toBe('private, max-age=86400');
+		expect(res.headers.get('cache-control')).toBe('private, max-age=86400, must-revalidate');
 	});
 
-	it('serves the stored file of a signed request privately when resizing fails', async () => {
-		const { calls, deps } = setup(ENV, new Error('quota'), img('image/png'));
-		const res = await handle(get(`${FILE}?w=2048&exp=${EXP}&sig=${SIG}`), deps);
-		expect(res.status).toBe(200);
-		expect(res.headers.get('cache-control')).toBe('private, max-age=10000');
-		expect(calls).toHaveLength(2);
-		expect(calls[1].url).toBe(`${FILE}?src=${SRC}`);
-		expect(calls[1].init.cf).toBeUndefined();
-	});
-
-	it('passes a signed request without a size, and the resizer subrequest with the source token, to the bucket', async () => {
-		for (const [url, headers] of [
-			[`${FILE}?exp=${EXP}&sig=${SIG}`, {}],
-			[`${FILE}?src=${SRC}`, { via: '1.1 image-resizing' }]
-		]) {
-			const stored = new Response('IMG', { status: 200, headers: { 'content-type': 'image/png', 'cache-control': 'public, max-age=14400' } });
-			const { calls, deps } = setup(ENV, stored);
-			const res = await handle(get(url, headers), deps);
-			expect(res.status, url).toBe(200);
-			// A browser's copy ends with its signature; the resizer's source keeps R2's headers.
-			expect(res.headers.get('cache-control'), url).toBe(headers.via ? 'public, max-age=14400' : 'private, max-age=10000');
-			expect(calls, url).toHaveLength(1);
-			expect(calls[0].init?.cf, url).toBeUndefined();
+	it('serves the stored file of a signed request privately when resizing fails or the binding is missing', async () => {
+		for (const e of [env({ TRANSFORM: transformer({ fail: true }) }), env({ TRANSFORM: undefined })]) {
+			const { calls, deps } = setup(e, img('image/png'));
+			const res = await handle(get(`${FILE}?w=2048&exp=${EXP}&sig=${SIG}`), deps);
+			expect(res.status).toBe(200);
+			expect(res.headers.get('content-type')).toBe('image/png');
+			expect(res.headers.get('cache-control')).toBe('private, max-age=10000, must-revalidate');
+			for (const c of calls) {
+				expect(c.url).toBe(FILE);
+				expect(c.init?.cf).toBeUndefined();
+			}
 		}
+	});
+
+	it('passes a signed request without a size to the bucket, privately', async () => {
+		const stored = new Response('IMG', { status: 200, headers: { 'content-type': 'image/png', 'cache-control': 'public, max-age=14400' } });
+		const { calls, deps } = setup(ENV, stored);
+		const res = await handle(get(`${FILE}?exp=${EXP}&sig=${SIG}`), deps);
+		expect(res.status).toBe(200);
+		expect(res.headers.get('cache-control')).toBe('private, max-age=10000, must-revalidate');
+		expect(calls).toHaveLength(1);
+		expect(calls[0].init?.cf).toBeUndefined();
 	});
 
 	it('passes a 404 through', async () => {
