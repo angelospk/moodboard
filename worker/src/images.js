@@ -26,7 +26,8 @@ export function pickFormat(accept, { avif = true } = {}) {
 	return listed(accept, 'image/webp') ? 'webp' : 'jpeg';
 }
 
-const FILE_PATH = /^\/mbinspirations\/[a-z0-9]+\/[^/]+$/;
+// Record ids: PocketBase ids (a-z0-9) and the UUIDs imported from Supabase (with dashes).
+const FILE_PATH = /^\/mbinspirations\/[a-z0-9-]+\/[^/]+$/;
 /** Sizes the app may ask for, and the quality of each. Any other ?w passes through unchanged. */
 export const SIZES = { 480: 75, 2048: 82, 4096: 85 };
 

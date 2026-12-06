@@ -23,6 +23,11 @@ describe('parseTarget', () => {
 		expect(parseTarget(new URL(FILE + '?w=2048'))).toEqual({ width: 2048, quality: 82 });
 		expect(parseTarget(new URL(FILE + '?w=4096'))).toEqual({ width: 4096, quality: 85 });
 	});
+	it('resizes records imported with a UUID id (they keep their dashes)', () => {
+		const uuid = 'https://images.haroldpoi.dev/mbinspirations/0f8e2c4a-1b2d-4e5f-9a8b-7c6d5e4f3a2b/image_x1.png';
+		expect(parseTarget(new URL(uuid + '?w=480'))).toEqual({ width: 480, quality: 75 });
+		expect(parseTarget(new URL('https://images.haroldpoi.dev/mbinspirations/Rec_1/image_x1.png?w=480'))).toBeNull();
+	});
 	it('ignores other sizes, other paths and thumbs_ files', () => {
 		expect(parseTarget(new URL(FILE))).toBeNull();
 		expect(parseTarget(new URL(FILE + '?w=99999'))).toBeNull();
