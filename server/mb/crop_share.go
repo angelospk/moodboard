@@ -236,8 +236,8 @@ func orientationOf(b []byte) int {
 	return 0
 }
 
-// fullCrop is the "crop" of the whole image: handlePublicFile serves its copy for an original it cannot
-// clean (AVIF, GIF).
+// fullCrop is the "crop" of the whole image: its key holds the clean copy of the original (ensureClean),
+// the only form of the whole image a public board serves.
 var fullCrop = &cropRect{X: 0, Y: 0, W: 1, H: 1}
 
 // pruneCrops removes the stored copies of every crop but the record's current one, and keeps the clean

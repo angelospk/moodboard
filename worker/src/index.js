@@ -27,9 +27,10 @@
 // Cold images do not cross the home connection. On a miss the Worker asks the origin only for the
 // storage key (GET .../files/{id}/src, guarded by RESOLVE_SECRET; the origin checks public/private
 // there), then resizes the file straight from the image bucket (IMAGES, the R2 custom domain). The
-// key is the way to the original, which still holds GPS and camera data, so it never reaches the
-// visitor, and the raw bucket file is never served: if the resizer did not run (no cf-resized header)
-// the old path below is used. Without RESOLVE_SECRET or IMAGES, or when anything fails, the old
+// origin names only clean copies (metadata stripped, or the re-encoded thumbnail), never the original,
+// and this Worker refuses any other key, so even a file Cloudflare passes through untransformed holds
+// no GPS or camera data. The key never reaches the visitor. If the resizer did not run (no cf-resized
+// header) the old path below is used. Without RESOLVE_SECRET or IMAGES, or when anything fails, the old
 // path (origin streams the cleaned file, then Cloudflare resizes it) answers.
 //
 // The same call returns `ver`, the version of the picture a visitor gets now (it changes with the crop).
@@ -43,7 +44,10 @@ export const TTL = 60;
 /** How long past TTL an old copy may still be served once, while a fresh one is fetched in the background. */
 export const STALE = 3600;
 const RESOLVE_TIMEOUT_MS = 1500;
-const KEY = /^mbinspirations\/[A-Za-z0-9_.-]+(\/[A-Za-z0-9_.-]+)+$/;
+// Only the clean copies the backend made: <record>/crops_<name>/<file> (metadata stripped) and
+// <record>/thumbs_<name>/<file> (re-encoded). An original, <record>/<name>, never matches.
+const KEY = /^mbinspirations\/[A-Za-z0-9_-]+\/(crops|thumbs)_[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const cleanKey = (k) => typeof k === 'string' && KEY.test(k) && !k.includes('..');
 const VERSION = /^[A-Za-z0-9]{8,64}$/;
 const FILE_PATH = /^\/api\/mb\/public\/[^/]+\/files\/[^/]+$/;
 const BOARD_PATH = /^\/api\/mb\/public\/[^/]+$/;
@@ -130,7 +134,8 @@ function toOrigin(originUrl, request) {
 
 /** What the origin says about one public image, asked with the shared secret: {key, thumb, ver}. `ver`
  *  names the picture a visitor gets now (it changes with the crop), and the cache is keyed on it. `key`
- *  is "" when the bucket must not be read (a cropped image). Null means "not available, use the old
+ *  (the clean copy) and `thumb` are "" when the bucket must not be read for that size (a cropped image,
+ *  no clean copy yet, or any key that is not a clean copy). Null means "not available, use the old
  *  path and do not cache": no secret, an error, a timeout, a missing version, and also the resolver's
  *  404, which is the same answer for a private board and for a backend whose secret differs. The old
  *  path asks the origin again and settles it (404 for a private board, the file for a public one). */
@@ -149,9 +154,7 @@ async function resolveKey(env, pathname, fetch) {
 	try {
 		const { key, thumb, ver } = await res.json();
 		if (typeof ver !== 'string' || !VERSION.test(ver)) return null;
-		if (key === '') return { key: '', thumb: '', ver };
-		if (typeof key !== 'string' || !KEY.test(key) || key.includes('..')) return null;
-		return { key, thumb: typeof thumb === 'string' && KEY.test(thumb) && !thumb.includes('..') ? thumb : '', ver };
+		return { key: cleanKey(key) ? key : '', thumb: cleanKey(thumb) ? thumb : '', ver };
 	} catch {
 		return null;
 	}
@@ -161,6 +164,7 @@ async function resolveKey(env, pathname, fetch) {
  *  this client can decode (otherwise the answer could be the raw original). */
 async function resizeFromBucket(env, where, target, accept, fetch) {
 	const src = target.width === 480 && where.thumb ? where.thumb : where.key;
+	if (!src) return null;
 	let res;
 	try {
 		res = await fetch(`${env.IMAGES}/${src.split('/').map(encodeURIComponent).join('/')}`, {
@@ -276,7 +280,7 @@ function usable(res, accept) {
 /** Make one resized copy. {gone} is the origin's 404 (private or unknown); {res} may be null when no
  *  resizer answered. The bucket first, then the old path (origin streams the cleaned file). */
 async function render(env, originUrl, target, accept, fetch, where) {
-	let res = where && where.key && env.IMAGES ? await resizeFromBucket(env, where, target, accept, fetch) : null;
+	let res = where && env.IMAGES ? await resizeFromBucket(env, where, target, accept, fetch) : null;
 	if (!res) {
 		try {
 			// The format comes from the Accept header (see pickFormat): Cloudflare's "auto" keeps a PNG as PNG.

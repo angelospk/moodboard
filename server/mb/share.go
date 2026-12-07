@@ -9,7 +9,7 @@ import (
 	"net/http"
 	"path"
 	"strconv"
-	"sync"
+	"strings"
 	"sync/atomic"
 
 	"github.com/pocketbase/dbx"
@@ -147,17 +147,21 @@ func publicVersionOf(r *core.Record) string {
 		f := func(v float64) string { return strconv.FormatFloat(v, 'g', -1, 64) }
 		crop = f(c.X) + "," + f(c.Y) + "," + f(c.W) + "," + f(c.H)
 	}
-	// "v2": answers stored before the Worker stopped resizing AVIF and GIF originals from the bucket
-	// (see stillOriginal) must not answer again.
+	// "v2": answers stored before the Worker stopped resizing originals from the bucket (it now gets
+	// only clean copies, see handlePublicSrc) must not answer again.
 	sum := sha256.Sum256([]byte("v2|" + r.GetString("image") + "|" + crop))
 	return hex.EncodeToString(sum[:8])
 }
 
-// handlePublicSrc tells the Cloudflare Worker where an image of a public board is stored, so the Worker
-// can resize it from the image bucket and the bytes never cross the home connection. The key is the way
-// to the original (it still holds GPS and camera data), so only a caller with the shared secret gets it:
-// a visitor, a wrong secret, a secret in the URL and a server without a secret all get the plain 404.
-// The board check runs on every call, so a board turned private stops here at once.
+// handlePublicSrc tells the Cloudflare Worker where the clean copies of an image of a public board are
+// stored, so the Worker can resize them from the image bucket and the bytes never cross the home
+// connection. It never names the original: it may hold GPS, camera data or text, and Cloudflare may
+// pass a file through untransformed (a large animation). "key" is the clean copy of the whole image
+// (metadata stripped, frames kept), "thumb" the re-encoded 480 px thumbnail, each only when it already
+// exists ("" otherwise: the Worker then asks this server, and that first view makes the clean copy).
+// Only a caller with the shared secret gets an answer: a visitor, a wrong secret, a secret in the URL
+// and a server without a secret all get the plain 404. The board check runs on every call, so a board
+// turned private stops here at once.
 func handlePublicSrc(e *core.RequestEvent) error {
 	secret, _ := resolveSecret.Load().(string)
 	got := e.Request.Header.Get("X-MB-Resolve")
@@ -171,7 +175,7 @@ func handlePublicSrc(e *core.RequestEvent) error {
 	e.Response.Header().Set("Cache-Control", "no-store")
 	ver := publicVersionOf(r)
 	if cropOf(r) != nil {
-		// The bucket holds the whole original: the Worker must ask for the cropped file instead.
+		// The bucket holds copies of the whole image: the Worker must ask for the cropped file instead.
 		return e.JSON(http.StatusOK, map[string]string{"key": "", "thumb": "", "ver": ver})
 	}
 	fsys, err := e.App.NewFilesystem()
@@ -179,55 +183,14 @@ func handlePublicSrc(e *core.RequestEvent) error {
 		return e.InternalServerError("", err)
 	}
 	defer fsys.Close()
-	key := r.BaseFilesPath() + "/" + r.GetString("image")
-	// Only a still JPEG, PNG or WebP: Cloudflare delivers a large animation without transforming it,
-	// and this server, not Cloudflare, cleans the metadata of the other formats (handlePublicFile).
-	if !stillOriginal(fsys, key) {
-		return e.JSON(http.StatusOK, map[string]string{"key": "", "thumb": "", "ver": ver})
+	key, thumb := cropKeyOf(r, fullCrop), thumbKeyOf(r)
+	if ok, _ := fsys.Exists(key); !ok {
+		key = ""
 	}
-	// The thumbnail only if it exists: making one here would wait for the decode slot.
-	thumb := thumbKeyOf(r)
 	if ok, _ := fsys.Exists(thumb); !ok {
-		thumb = ""
+		thumb = "" // making one here would wait for the decode slot
 	}
 	return e.JSON(http.StatusOK, map[string]string{"key": key, "thumb": thumb, "ver": ver})
-}
-
-// stillKinds remembers stillOriginal by storage key: a stored file never changes under its key.
-var stillKinds = struct {
-	sync.Mutex
-	m map[string]bool
-}{m: map[string]bool{}}
-
-// stillOriginal reports whether the stored file is a still JPEG, PNG or WebP (by its first bytes).
-// An error reads as false: the Worker then asks this server for a clean copy.
-func stillOriginal(fsys *filesystem.System, key string) bool {
-	stillKinds.Lock()
-	still, ok := stillKinds.m[key]
-	stillKinds.Unlock()
-	if ok {
-		return still
-	}
-	rd, err := fsys.GetReader(key)
-	if err != nil {
-		return false
-	}
-	head := make([]byte, 21)
-	n, err := io.ReadFull(rd, head)
-	rd.Close()
-	if err != nil && err != io.ErrUnexpectedEOF {
-		return false
-	}
-	head = head[:n]
-	// An animated WebP has a VP8X chunk with the animation flag (0x02).
-	still = IsStrippable(head) && !(len(head) == 21 && string(head[12:16]) == "VP8X" && head[20]&0x02 != 0)
-	stillKinds.Lock()
-	if len(stillKinds.m) >= 10000 {
-		stillKinds.m = map[string]bool{}
-	}
-	stillKinds.m[key] = still
-	stillKinds.Unlock()
-	return still
 }
 
 // handlePublicFile serves one image of a public board (?thumb=480x0 for the card thumbnail).
@@ -269,19 +232,17 @@ func handlePublicFile(e *core.RequestEvent) error {
 	// it within a minute (the Cloudflare Worker in worker/ keeps the same 1 minute). The board JSON stays no-store and stops at once.
 	e.Response.Header().Set("Cache-Control", "private, max-age=60")
 	e.Response.Header().Del("X-Frame-Options")
-	// An original image (not the re-encoded thumbnail) may hold GPS, camera data or a second picture:
-	// serve JPEG, PNG and WebP without it. The format comes from the file's first bytes, not its name.
+	// An original image (not the re-encoded thumbnail) may hold GPS, camera data, text or a second
+	// picture. Only its clean copy leaves the server, never the file as it is. No copy, no image (fail closed).
 	if key == r.BaseFilesPath()+"/"+r.GetString("image") {
-		if served, err := serveClean(e, fsys, key); served {
-			return err
-		}
-		// Not a format StripImageMeta cleans (AVIF, GIF): send a re-encoded copy of the whole image
-		// (it holds no metadata), never the file as it is. No copy, no image (fail closed).
-		k, err := ensureCrop(e.App, fsys, r, fullCrop, false, e.Request.Context().Done())
+		k, err := ensureClean(e.App, fsys, r, e.Request.Context().Done())
 		if err != nil || k == "" {
 			return publicNotFound(e)
 		}
-		key, download = k, "image"+path.Ext(k)
+		key = k
+		if ext := strings.ToLower(path.Ext(name)); ext != ".webp" && ext != ".gif" {
+			download = "image" + path.Ext(k) // JPEG and PNG keep their type, other formats become PNG
+		}
 	}
 	if err := fsys.Serve(e.Response, e.Request, key, download); err != nil {
 		return publicNotFound(e)
@@ -292,36 +253,46 @@ func handlePublicFile(e *core.RequestEvent) error {
 // cleanSlots limits how many originals are read into memory to be cleaned at once (up to 10 MB each).
 var cleanSlots = make(chan struct{}, 2)
 
-// serveClean writes the file at key without its metadata. It reports false, and writes nothing,
-// when the file is not a format StripImageMeta cleans, so the caller serves it the normal way.
-func serveClean(e *core.RequestEvent, fsys *filesystem.System, key string) (bool, error) {
-	rd, err := fsys.GetReader(key)
-	if err != nil {
-		return true, publicNotFound(e) // fail closed: never fall back to serving the file unfiltered
+// ensureClean makes the clean copy of the whole image if it is missing, and returns its key ("" when
+// done is closed first). A JPEG, PNG, WebP or GIF keeps its bytes without the metadata (an animation
+// keeps its frames); any other format (AVIF) is decoded and encoded again. The copy is stored once,
+// next to the crops, and the resolver hands it to the Worker.
+func ensureClean(app core.App, fsys *filesystem.System, r *core.Record, done <-chan struct{}) (string, error) {
+	key := cropKeyOf(r, fullCrop)
+	if ok, _ := fsys.Exists(key); ok {
+		return key, nil
 	}
-	defer rd.Close()
+	rd, err := fsys.GetReader(r.BaseFilesPath() + "/" + r.GetString("image"))
+	if err != nil {
+		return "", err
+	}
 	head := make([]byte, 12)
 	n, err := io.ReadFull(rd, head)
 	if err != nil && err != io.ErrUnexpectedEOF && err != io.EOF {
-		return true, publicNotFound(e)
+		rd.Close()
+		return "", err
 	}
 	if !IsStrippable(head[:n]) {
-		return false, nil
+		rd.Close() // ensureCrop reads the file again, after it waits for the decode slot
+		return ensureCrop(app, fsys, r, fullCrop, false, done)
 	}
+	defer rd.Close()
 	select {
 	case cleanSlots <- struct{}{}:
 		defer func() { <-cleanSlots }()
-	case <-e.Request.Context().Done():
-		return true, publicNotFound(e)
+	case <-done:
+		return "", nil
 	}
 	clean, err := StripImageMeta(io.MultiReader(bytes.NewReader(head[:n]), rd))
 	if err != nil {
-		return true, publicNotFound(e) // never serve a half-cleaned original
+		return "", err // never store a half-cleaned original
 	}
-	body, _ := io.ReadAll(clean)
-	e.Response.Header().Set("Content-Type", http.DetectContentType(body))
-	e.Response.Header().Set("Content-Length", strconv.Itoa(len(body)))
-	e.Response.WriteHeader(http.StatusOK)
-	_, _ = e.Response.Write(body)
-	return true, nil
+	body, err := io.ReadAll(clean)
+	if err != nil {
+		return "", err
+	}
+	if err := fsys.Upload(body, key); err != nil {
+		return "", err
+	}
+	return key, nil
 }

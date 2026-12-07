@@ -5,7 +5,9 @@ const ORIGIN = 'https://moodboard-api.haroldpoi.dev';
 const IMAGES = 'https://images.haroldpoi.dev';
 const FILE = `${ORIGIN}/api/mb/public/proj1/files/ins1`;
 const ENV = { ORIGIN, IMAGES, RESOLVE_SECRET: 's3cret' };
-const KEY = 'mbinspirations/ins1/image_ab12.png';
+// The clean copy (metadata stripped) the backend made; the bucket's original is never named.
+const KEY = 'mbinspirations/ins1/crops_image_ab12.png/0123abcd_image_ab12.png';
+const RAW = 'mbinspirations/ins1/image_ab12.png';
 const THUMB = 'mbinspirations/ins1/thumbs_image_ab12.png/480x0_image_ab12.png';
 
 function fakeCache() {
@@ -79,6 +81,31 @@ describe('public image from the image bucket', () => {
 		n = net({ src: () => resolved({ key: KEY, thumb: '', ver: 'ver00001' }) });
 		await run(get(FILE + '?thumb=480x0', { accept: 'image/webp' }), ENV, n.deps);
 		expect(n.calls[1].url).toBe(`${IMAGES}/${KEY}`);
+	});
+
+	it('never reads an original from the bucket: a key outside the clean-copy folders is refused, the origin answers', async () => {
+		for (const body of [
+			{ key: RAW, thumb: '', ver: 'ver00001' },
+			{ key: RAW, thumb: RAW, ver: 'ver00001' },
+			{ key: 'mbinspirations/ins1/crops_x.png', thumb: '', ver: 'ver00001' },
+			{ key: 'mbinspirations/ins1/other_x.png/a.png', thumb: '', ver: 'ver00001' }
+		]) {
+			for (const q of ['', '?thumb=480x0']) {
+				const n = net({ src: () => resolved(body) });
+				const { text } = await run(get(FILE + q, { accept: 'image/webp' }), ENV, n.deps);
+				expect(text).toBe('RESIZED');
+				expect(n.calls.some((c) => c.url.startsWith(IMAGES)), JSON.stringify(body) + q).toBe(false);
+			}
+		}
+	});
+
+	it('resizes a card from the stored thumbnail even before the clean copy exists', async () => {
+		const n = net({ src: () => resolved({ key: '', thumb: THUMB, ver: 'ver00001' }) });
+		await run(get(FILE + '?thumb=480x0', { accept: 'image/webp' }), ENV, n.deps);
+		expect(n.calls.map((c) => c.url)).toEqual([`${FILE}/src`, `${IMAGES}/${THUMB}`]);
+		const full = net({ src: () => resolved({ key: '', thumb: THUMB, ver: 'ver00001' }) });
+		await run(get(FILE, { accept: 'image/webp' }), ENV, full.deps);
+		expect(full.calls.map((c) => c.url)).toEqual([`${FILE}/src`, FILE]);
 	});
 
 	it('never reads the bucket for a cropped image: the origin answers no key, so the origin file is resized', async () => {

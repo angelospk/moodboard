@@ -7,6 +7,7 @@ import (
 	"hash/crc32"
 	"image"
 	"image/color"
+	"image/gif"
 	"image/jpeg"
 	"image/png"
 	"io"
@@ -485,6 +486,31 @@ func TestPublicBoardNeverServesAnAVIFAsItIs(t *testing.T) {
 		secretFree(t, u, w.Body.Bytes())
 		if _, _, err := image.Decode(bytes.NewReader(w.Body.Bytes())); err != nil {
 			t.Fatalf("%s: not an image: %v", u, err)
+		}
+	}
+}
+
+// A GIF keeps its frames, delays and loop; comments, XMP and other application data go.
+func TestStripImageMetaGIFKeepsTheAnimation(t *testing.T) {
+	out := strip(t, animatedGIF(t))
+	secretFree(t, "gif", out)
+	if bytes.Contains(out, []byte("XMP DataXMP")) {
+		t.Fatalf("the XMP extension must go")
+	}
+	g, err := gif.DecodeAll(bytes.NewReader(out))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(g.Image) != 3 || g.Delay[0] != 10 || g.Delay[1] != 20 || g.Delay[2] != 30 || g.LoopCount != 0 {
+		t.Fatalf("frames %d delays %v loop %d", len(g.Image), g.Delay, g.LoopCount)
+	}
+	// Every truncation: an error or a clean result, never a panic or a leak.
+	dirty := animatedGIF(t)
+	for i := 0; i <= len(dirty); i++ {
+		if r, err := mb.StripImageMeta(bytes.NewReader(dirty[:i])); err == nil {
+			if b, _ := io.ReadAll(r); bytes.Contains(b, []byte("SECRET")) {
+				t.Fatalf("truncated at %d leaks", i)
+			}
 		}
 	}
 }

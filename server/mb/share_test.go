@@ -280,8 +280,9 @@ func TestPublicImageResolver(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if want := "mbinspirations/" + f.insA + "/" + name; got.Key != want {
-		t.Fatalf("key %q, want %q", got.Key, want)
+	// Never the original; its clean copy only once a view has made it.
+	if got.Key != "" {
+		t.Fatalf("key %q before the first view, want none", got.Key)
 	}
 	if want := "mbinspirations/" + f.insA + "/thumbs_" + name + "/480x0_" + name; got.Thumb != want {
 		t.Fatalf("thumb %q, want %q", got.Thumb, want)
@@ -298,6 +299,11 @@ func TestPublicImageResolver(t *testing.T) {
 	// The normal image route is untouched by the secret and never shows the key.
 	if w := e.rawWith("GET", "/api/mb/public/"+f.projA+"/files/"+f.insA, good); w.Code != 200 || strings.Contains(w.Body.String(), "mbinspirations") {
 		t.Fatalf("normal route with the secret: %d", w.Code)
+	}
+	w = e.rawWith("GET", url, good)
+	_ = json.Unmarshal(w.Body.Bytes(), &got)
+	if prefix := "mbinspirations/" + f.insA + "/crops_" + name + "/"; !strings.HasPrefix(got.Key, prefix) {
+		t.Fatalf("key %q after a view, want the clean copy under %q", got.Key, prefix)
 	}
 
 	// Private board, a card of another board, a card with no board, an unknown card: all 404.

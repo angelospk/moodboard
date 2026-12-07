@@ -2,47 +2,17 @@ package mb_test
 
 import (
 	"bytes"
-	"encoding/binary"
 	"encoding/json"
 	"image"
 	"image/color"
 	"image/gif"
+	"io"
 	"os"
 	"strings"
 	"testing"
 
 	"moodboard/server/mb"
 )
-
-// A GIF with a comment extension (the place a GIF keeps text) holding a sentinel.
-func gifWithComment(t *testing.T) []byte {
-	t.Helper()
-	img := image.NewPaletted(image.Rect(0, 0, 40, 20), []color.Color{color.RGBA{255, 0, 0, 255}, color.RGBA{0, 0, 255, 255}})
-	var buf bytes.Buffer
-	if err := gif.Encode(&buf, img, nil); err != nil {
-		t.Fatal(err)
-	}
-	b := buf.Bytes()
-	payload := "SECRET-GPS-LAT-37.97"
-	comment := append([]byte{0x21, 0xFE, byte(len(payload))}, payload...)
-	comment = append(comment, 0x00)
-	// Before the trailer (0x3B): decoders read the comment and skip it.
-	return append(append(append([]byte{}, b[:len(b)-1]...), comment...), 0x3B)
-}
-
-// An animated WebP's first bytes: a VP8X chunk with the animation flag. The resolver decides on these.
-func animatedWebPHead() []byte {
-	vp8x := []byte("VP8X")
-	vp8x = binary.LittleEndian.AppendUint32(vp8x, 10)
-	vp8x = append(vp8x, 0x02, 0, 0, 0, 39, 0, 0, 19, 0, 0) // flags: animation; canvas 40x20
-	anim := []byte("ANIM")
-	anim = binary.LittleEndian.AppendUint32(anim, 6)
-	anim = append(anim, 0, 0, 0, 0, 0, 0)
-	body := append(append([]byte("WEBP"), vp8x...), anim...)
-	out := []byte("RIFF")
-	out = binary.LittleEndian.AppendUint32(out, uint32(len(body)))
-	return append(out, body...)
-}
 
 func resolve(t *testing.T, f *shareFixture, id string) (key, thumb, ver string) {
 	t.Helper()
@@ -57,10 +27,47 @@ func resolve(t *testing.T, f *shareFixture, id string) (key, thumb, ver string) 
 	return got.Key, got.Thumb, got.Ver
 }
 
-// Cloudflare delivers an animation over 50 megapixels without any transformation, and it does not
-// clean AVIF or GIF metadata the way this server does: the Worker must never get the bucket key of an
-// original that is not a still JPEG, PNG or WebP. It then asks this server, which sends a clean copy.
-func TestResolverHandsOutOnlyStillJPEGPNGOrWebPOriginals(t *testing.T) {
+// animatedGIF has three frames (delays 10, 20, 30, looping forever), an XMP application extension and a
+// comment, both holding a sentinel.
+func animatedGIF(t *testing.T) []byte {
+	t.Helper()
+	pal := []color.Color{color.RGBA{255, 0, 0, 255}, color.RGBA{0, 0, 255, 255}}
+	g := &gif.GIF{LoopCount: 0}
+	for i := 0; i < 3; i++ {
+		img := image.NewPaletted(image.Rect(0, 0, 40, 20), pal)
+		for p := range img.Pix {
+			img.Pix[p] = uint8((i + p) % 2)
+		}
+		g.Image = append(g.Image, img)
+		g.Delay = append(g.Delay, 10*(i+1))
+	}
+	var buf bytes.Buffer
+	if err := gif.EncodeAll(&buf, g); err != nil {
+		t.Fatal(err)
+	}
+	b := buf.Bytes()
+	xmp := append([]byte{0x21, 0xFF, 0x0B}, "XMP DataXMP"...)
+	xmp = append(append(xmp, 14), "SECRET-XMP-GPS"...)
+	xmp = append(xmp, 0x00)
+	comment := append([]byte{0x21, 0xFE, 14}, "SECRET-COMMENT"...)
+	comment = append(comment, 0x00)
+	return append(append(append(append([]byte{}, b[:len(b)-1]...), xmp...), comment...), 0x3B)
+}
+
+// apngWithText is a PNG with an animation control chunk (acTL) and a text chunk holding a sentinel.
+func apngWithText() []byte {
+	const sigAndIHDR = 8 + 12 + 13
+	out := append([]byte{}, png1x1[:sigAndIHDR]...)
+	out = append(out, pngChunk("acTL", []byte{0, 0, 0, 1, 0, 0, 0, 0})...)
+	out = append(out, pngChunk("tEXt", []byte("Comment\x00SECRET-APNG"))...)
+	return append(out, png1x1[sigAndIHDR:]...)
+}
+
+// The Worker resizes from the bucket only what the server has cleaned: the resolver never hands out the
+// key of an original (it may hold GPS, camera data or text, and Cloudflare may pass a file through
+// untransformed, e.g. a large animation). Before the first view there is no clean copy (key ""); the
+// first view through the old path makes it, and from then on the resolver names it.
+func TestResolverHandsOutOnlyCleanCopies(t *testing.T) {
 	avif, err := os.ReadFile("testdata/halves.avif")
 	if err != nil {
 		t.Fatal(err)
@@ -70,30 +77,68 @@ func TestResolverHandsOutOnlyStillJPEGPNGOrWebPOriginals(t *testing.T) {
 	alice, _ := f.e.app.FindAuthRecordByEmail("users", "alice@x.gr")
 	fields := map[string]string{"user_id": alice.Id, "project_id": f.projA}
 	ids := map[string]string{
-		"gif":           f.e.uploadFile(f.aTok, fields, "a.gif", "image/gif", gifWithComment(t)),
-		"avif":          f.e.uploadFile(f.aTok, fields, "a.avif", "image/avif", avif),
-		"animated webp": f.e.uploadFile(f.aTok, fields, "a.webp", "image/webp", animatedWebPHead()),
+		"jpeg":         f.e.uploadFile(f.aTok, fields, "a.jpg", "image/jpeg", withSegments(plainJPEG(t), seg(0xE1, exifPayload(6, false, "SECRET-GPS")))),
+		"animated png": f.e.uploadFile(f.aTok, fields, "a.png", "image/png", png1x1),
+		"animated gif": f.e.uploadFile(f.aTok, fields, "a.gif", "image/gif", animatedGIF(t)),
+		"avif":         f.e.uploadFile(f.aTok, fields, "a.avif", "image/avif", avif),
 	}
 	mb.WaitThumbs()
 	mb.EnableResolver("s3cret")
 	t.Cleanup(func() { mb.EnableResolver("") })
-	for kind, id := range ids {
-		if key, thumb, ver := resolve(t, f, id); key != "" || thumb != "" || ver == "" {
-			t.Fatalf("%s: key %q thumb %q ver %q, want no key and a version", kind, key, thumb, ver)
-		}
+	fsys, err := f.e.app.NewFilesystem()
+	if err != nil {
+		t.Fatal(err)
 	}
-	// A still PNG keeps the fast path.
-	if key, _, _ := resolve(t, f, f.insA); !strings.HasPrefix(key, "mbinspirations/"+f.insA+"/") {
-		t.Fatalf("png: key %q", key)
+	defer fsys.Close()
+	// The upload check refuses an APNG; an imported record may still hold one: put it in storage directly.
+	if r, err := f.e.app.FindRecordById("inspirations", ids["animated png"]); err != nil {
+		t.Fatal(err)
+	} else if err := fsys.Upload(apngWithText(), r.BaseFilesPath()+"/"+r.GetString("image")); err != nil {
+		t.Fatal(err)
+	}
+	for kind, id := range ids {
+		r, err := f.e.app.FindRecordById("inspirations", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		base, original := r.BaseFilesPath(), r.BaseFilesPath()+"/"+r.GetString("image")
+		key, thumb, ver := resolve(t, f, id)
+		if key != "" || ver == "" || thumb != "" && !strings.HasPrefix(thumb, base+"/thumbs_") {
+			t.Fatalf("%s before a view: key %q thumb %q ver %q", kind, key, thumb, ver)
+		}
+		if w := f.e.raw("GET", "/api/mb/public/"+f.projA+"/files/"+id); w.Code != 200 {
+			t.Fatalf("%s view: %d", kind, w.Code)
+		}
+		key, _, _ = resolve(t, f, id)
+		if key == original || !strings.HasPrefix(key, base+"/crops_") {
+			t.Fatalf("%s after a view: key %q", kind, key)
+		}
+		rd, err := fsys.GetReader(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(rd)
+		rd.Close()
+		secretFree(t, kind, body)
+		switch kind {
+		case "animated png":
+			if !bytes.Contains(body, []byte("acTL")) {
+				t.Fatalf("the clean APNG lost its animation")
+			}
+		case "animated gif":
+			if g, err := gif.DecodeAll(bytes.NewReader(body)); err != nil || len(g.Image) != 3 {
+				t.Fatalf("the clean GIF lost its frames: %v", err)
+			}
+		}
 	}
 }
 
 // A GIF on a public board: the original may carry text (comment, XMP) in its extensions. Every size is
-// a re-encoded copy without it.
+// a copy without it, and the full image keeps its frames.
 func TestPublicBoardNeverServesAGIFAsItIs(t *testing.T) {
 	f := newShareFixture(t)
 	alice, _ := f.e.app.FindAuthRecordByEmail("users", "alice@x.gr")
-	id := f.e.uploadFile(f.aTok, map[string]string{"user_id": alice.Id, "project_id": f.projA}, "phone.gif", "image/gif", gifWithComment(t))
+	id := f.e.uploadFile(f.aTok, map[string]string{"user_id": alice.Id, "project_id": f.projA}, "phone.gif", "image/gif", animatedGIF(t))
 	mb.WaitThumbs()
 	f.set(t, map[string]any{"public": true})
 	base := "/api/mb/public/" + f.projA + "/files/" + id
@@ -105,6 +150,13 @@ func TestPublicBoardNeverServesAGIFAsItIs(t *testing.T) {
 		secretFree(t, u, w.Body.Bytes())
 		if _, _, err := image.Decode(bytes.NewReader(w.Body.Bytes())); err != nil {
 			t.Fatalf("%s: not an image: %v", u, err)
+		}
+	}
+	// The full image keeps its animation: every frame, its delay and the loop.
+	for _, u := range []string{base, base + "?thumb=hi"} {
+		g, err := gif.DecodeAll(bytes.NewReader(f.e.raw("GET", u).Body.Bytes()))
+		if err != nil || len(g.Image) != 3 || g.Delay[2] != 30 || g.LoopCount != 0 {
+			t.Fatalf("%s: animation lost: %v", u, err)
 		}
 	}
 }

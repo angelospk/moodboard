@@ -12,7 +12,8 @@ import (
 // embedded picture. A public board serves the original image to anyone, so StripImageMeta removes
 // that metadata from JPEG, PNG and WebP files before they leave the server. It works from an
 // allowlist: only what is needed to show the picture stays. The owner's stored file is not changed.
-// (GIF comments and AVIF/HEIC metadata are not handled.)
+// A GIF keeps its frames, delays and loop count; comments and other application data go.
+// (AVIF/HEIC metadata is not handled.)
 
 const maxStripBytes = maxImageBytes // the upload limit of the image field
 
@@ -23,7 +24,7 @@ var (
 
 // IsStrippable reports whether the file starting with head is a format StripImageMeta cleans.
 func IsStrippable(head []byte) bool {
-	return bytes.HasPrefix(head, []byte{0xFF, 0xD8}) || bytes.HasPrefix(head, pngSig) ||
+	return bytes.HasPrefix(head, []byte{0xFF, 0xD8}) || bytes.HasPrefix(head, pngSig) || isGIF(head) ||
 		len(head) >= 12 && string(head[:4]) == "RIFF" && string(head[8:12]) == "WEBP"
 }
 
@@ -41,6 +42,8 @@ func StripImageMeta(src io.Reader) (io.Reader, error) {
 		out, err = stripJPEG(b)
 	case bytes.HasPrefix(b, pngSig):
 		out, err = stripPNG(b)
+	case isGIF(b):
+		out, err = stripGIF(b)
 	case IsStrippable(b):
 		out, err = stripWebP(b)
 	}
@@ -329,4 +332,92 @@ func riffChunk(fourcc string, payload []byte) []byte {
 		c = append(c, 0)
 	}
 	return c
+}
+
+// ---- GIF ----
+
+func isGIF(head []byte) bool {
+	return bytes.HasPrefix(head, []byte("GIF87a")) || bytes.HasPrefix(head, []byte("GIF89a"))
+}
+
+// gifBlocks returns the end of the data sub-blocks starting at i (just past the 0 terminator).
+func gifBlocks(b []byte, i int) (int, error) {
+	for {
+		if i >= len(b) {
+			return 0, errBadImage
+		}
+		n := int(b[i])
+		i++
+		if n == 0 {
+			return i, nil
+		}
+		i += n
+	}
+}
+
+// stripGIF keeps the header, the colour tables, every frame with its graphic control (delay,
+// disposal, transparency) and the loop count (rebuilt from the NETSCAPE2.0 block). Comments, plain
+// text, XMP and any other application extension are dropped, and so is anything after the trailer.
+func stripGIF(b []byte) ([]byte, error) {
+	if len(b) < 13 {
+		return nil, errBadImage
+	}
+	i := 13
+	if b[10]&0x80 != 0 { // global colour table
+		i += 3 << (b[10]&7 + 1)
+	}
+	if i > len(b) {
+		return nil, errBadImage
+	}
+	out := append(make([]byte, 0, len(b)), b[:i]...)
+	frames := 0
+	for {
+		if i >= len(b) {
+			return nil, errBadImage
+		}
+		switch b[i] {
+		case 0x3B: // trailer
+			if frames == 0 {
+				return nil, errBadImage
+			}
+			return append(out, 0x3B), nil
+		case 0x2C: // image descriptor, local colour table, LZW minimum code size, data
+			if i+10 > len(b) {
+				return nil, errBadImage
+			}
+			end := i + 10
+			if b[i+9]&0x80 != 0 {
+				end += 3 << (b[i+9]&7 + 1)
+			}
+			end, err := gifBlocks(b, end+1)
+			if err != nil || end > len(b) {
+				return nil, errBadImage
+			}
+			out = append(out, b[i:end]...)
+			i = end
+			frames++
+		case 0x21: // extension: label, then data sub-blocks
+			if i+2 > len(b) {
+				return nil, errBadImage
+			}
+			label := b[i+1]
+			end, err := gifBlocks(b, i+2)
+			if err != nil || end > len(b) {
+				return nil, errBadImage
+			}
+			blk := b[i:end]
+			switch {
+			case label == 0xF9 && len(blk) == 8 && blk[2] == 4 && blk[7] == 0: // graphic control
+				out = append(out, blk...)
+			case label == 0xFF && len(blk) >= 19 && blk[2] == 11 && (string(blk[3:14]) == "NETSCAPE2.0" || string(blk[3:14]) == "ANIMEXTS1.0") &&
+				blk[14] == 3 && blk[15] == 1: // loop count only
+				out = append(out, 0x21, 0xFF, 11)
+				out = append(out, "NETSCAPE2.0"...)
+				out = append(out, 3, 1, blk[16], blk[17], 0)
+			}
+			i = end
+		default:
+			return nil, errBadImage
+		}
+	}
 }
