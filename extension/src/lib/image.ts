@@ -26,12 +26,16 @@ export async function shrinkIfHuge(
 	try {
 		const blob = await (await fetch(dataUrl)).blob();
 		const bitmap = await createImageBitmap(blob);
-		const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
-		const context = canvas.getContext('2d');
-		if (!context) return { dataUrl, mime };
-		context.drawImage(bitmap, 0, 0);
-		const jpeg = await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.85 });
-		return { dataUrl: await blobToDataUrl(jpeg), mime: 'image/jpeg' };
+		try {
+			const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+			const context = canvas.getContext('2d');
+			if (!context) return { dataUrl, mime };
+			context.drawImage(bitmap, 0, 0);
+			const jpeg = await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.85 });
+			return { dataUrl: await blobToDataUrl(jpeg), mime: 'image/jpeg' };
+		} finally {
+			bitmap.close();
+		}
 	} catch {
 		return { dataUrl, mime };
 	}

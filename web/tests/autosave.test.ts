@@ -123,6 +123,40 @@ describe('Autosaver', () => {
 		expect(calls).toHaveLength(0);
 	});
 
+	it('discard(id) of an in-flight item: its 404 does not become an error or a retry', async () => {
+		const { save, calls } = fakeSave();
+		const a = new Autosaver<F>(save);
+		a.set('A', 'note', 'x');
+		const f = a.flush();
+		await settle();
+		expect(calls).toHaveLength(1);
+		a.discard('A');
+		expect(a.dirtyKeys('A').size).toBe(0);
+		calls[0].reject(new Error('404 not found'));
+		expect(await f).toBe(true);
+		expect(a.state).toBe('saved');
+		expect(a.error).toBe('');
+		expect(a.dirtyKeys('A').size).toBe(0);
+		expect(await a.retry()).toBe(true);
+		expect(calls).toHaveLength(1);
+	});
+
+	it('discard(id) of a queued, not yet sent item skips its save; other items still save', async () => {
+		const { save, calls } = fakeSave();
+		const a = new Autosaver<F>(save);
+		a.set('A', 'note', 'a');
+		a.set('B', 'note', 'b');
+		const f = a.flush();
+		await settle();
+		expect(calls.map((c) => c.id)).toEqual(['A']);
+		a.discard('B');
+		calls[0].resolve();
+		await settle();
+		expect(calls.map((c) => c.id)).toEqual(['A']);
+		expect(await f).toBe(true);
+		expect(a.state).toBe('saved');
+	});
+
 	it('flush() resolves only after saves queued later by another flush are done', async () => {
 		const { save, calls } = fakeSave();
 		const a = new Autosaver<F>(save);

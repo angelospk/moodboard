@@ -13,12 +13,16 @@ async function smallBlob(file: Blob): Promise<Blob> {
 	if (typeof createImageBitmap !== 'function' || typeof OffscreenCanvas !== 'function') return file;
 	try {
 		const bitmap = await createImageBitmap(file);
-		const scale = Math.min(1, MAX_SIDE / Math.max(bitmap.width, bitmap.height));
-		const canvas = new OffscreenCanvas(Math.round(bitmap.width * scale), Math.round(bitmap.height * scale));
-		const context = canvas.getContext('2d');
-		if (!context) return file;
-		context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-		return await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.8 });
+		try {
+			const scale = Math.min(1, MAX_SIDE / Math.max(bitmap.width, bitmap.height));
+			const canvas = new OffscreenCanvas(Math.round(bitmap.width * scale), Math.round(bitmap.height * scale));
+			const context = canvas.getContext('2d');
+			if (!context) return file;
+			context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+			return await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.8 });
+		} finally {
+			bitmap.close();
+		}
 	} catch {
 		return file;
 	}

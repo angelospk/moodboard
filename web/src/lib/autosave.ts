@@ -10,13 +10,16 @@ function copy<T>(v: T): T {
 	return v === undefined ? v : (JSON.parse(JSON.stringify(v)) as T);
 }
 
+/** `dropped`: the item was discarded (deleted) while this batch was queued or being sent. */
+type Job<F> = { id: string; fields: Partial<F>; dropped?: boolean };
+
 export class Autosaver<F extends Record<string, unknown>> {
 	state: SaveState = 'idle';
 	error = '';
 
 	#pending = new Map<string, Partial<F>>();
 	/** Batches handed to the queue and not finished yet (queued or being sent), oldest first. */
-	#outstanding: { id: string; fields: Partial<F> }[] = [];
+	#outstanding: Job<F>[] = [];
 	#failed = new Set<string>();
 	#queue: Promise<void> = Promise.resolve();
 	#timer: ReturnType<typeof setTimeout> | undefined;
@@ -71,24 +74,28 @@ export class Autosaver<F extends Record<string, unknown>> {
 	/** The newest unsaved value of each field of `id` (what an editor should show for it). */
 	draft(id: string): Partial<F> {
 		const d: Partial<F> = {};
-		for (const job of this.#outstanding) if (job.id === id) Object.assign(d, job.fields);
+		for (const job of this.#outstanding) if (job.id === id && !job.dropped) Object.assign(d, job.fields);
 		Object.assign(d, this.#pending.get(id) ?? {});
 		return copy(d);
 	}
 
-	/** Forget unsaved edits of an item (e.g. it was deleted). */
+	/** Forget unsaved edits of an item (e.g. it was deleted), also batches queued or being sent:
+	 *  a queued one is skipped, a failure of one being sent (the 404 of a deleted item) is ignored. */
 	discard(id: string) {
 		this.#pending.delete(id);
 		this.#failed.delete(id);
+		for (const job of this.#outstanding) if (job.id === id) job.dropped = true;
 	}
 
-	async #send(job: { id: string; fields: Partial<F> }) {
+	async #send(job: Job<F>) {
 		const { id, fields } = job;
 		this.#emit('saving');
 		try {
+			if (job.dropped) return;
 			await this.save(id, fields);
 			if (!this.#pending.has(id)) this.#failed.delete(id);
 		} catch (e) {
+			if (job.dropped) return;
 			// Keep the edits for a retry, except fields a newer batch or edit already replaced.
 			const keep: Partial<F> = { ...fields };
 			const later = this.#outstanding.slice(this.#outstanding.indexOf(job) + 1);

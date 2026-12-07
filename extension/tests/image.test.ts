@@ -26,6 +26,41 @@ describe('shrinkIfHuge', () => {
 		expect(await shrinkIfHuge(huge, 'image/png')).toEqual({ dataUrl: huge, mime: 'image/png' });
 	});
 
+	it('closes the bitmap after a re-encode and after a failed one', async () => {
+		const closed: string[] = [];
+		const bitmap = (name: string) => ({ width: 10, height: 10, close: () => closed.push(name) });
+		vi.stubGlobal('fetch', async () => ({ blob: async () => new Blob(['x']) }));
+		vi.stubGlobal('FileReader', class {
+			result = '';
+			onload: () => void = () => {};
+			readAsDataURL(b: Blob) {
+				this.result = `data:${b.type};base64,Zm9v`;
+				queueMicrotask(() => this.onload());
+			}
+		});
+		vi.stubGlobal('createImageBitmap', async () => bitmap('ok'));
+		vi.stubGlobal('OffscreenCanvas', class {
+			getContext() {
+				return { drawImage() {} };
+			}
+			async convertToBlob() {
+				return new Blob(['j'], { type: 'image/jpeg' });
+			}
+		});
+		await shrinkIfHuge(huge, 'image/png');
+		vi.stubGlobal('createImageBitmap', async () => bitmap('fail'));
+		vi.stubGlobal('OffscreenCanvas', class {
+			getContext() {
+				return { drawImage() {} };
+			}
+			async convertToBlob(): Promise<Blob> {
+				throw new Error('encode failed');
+			}
+		});
+		await shrinkIfHuge(huge, 'image/png');
+		expect(closed).toEqual(['ok', 'fail']);
+	});
+
 	it('re-encodes a huge image to JPEG at the same size', async () => {
 		const drawn: number[][] = [];
 		class FakeCanvas {
@@ -51,7 +86,7 @@ describe('shrinkIfHuge', () => {
 		}
 		vi.stubGlobal('FileReader', FakeReader);
 		vi.stubGlobal('OffscreenCanvas', FakeCanvas);
-		vi.stubGlobal('createImageBitmap', async () => ({ width: 4000, height: 3000 }));
+		vi.stubGlobal('createImageBitmap', async () => ({ width: 4000, height: 3000, close() {} }));
 		vi.stubGlobal('fetch', async () => ({ blob: async () => new Blob(['x']) }));
 		const out = await shrinkIfHuge(huge, 'image/png');
 		expect(out.mime).toBe('image/jpeg');
