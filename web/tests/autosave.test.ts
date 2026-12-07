@@ -114,6 +114,20 @@ describe('Autosaver', () => {
 		expect(a.dirtyKeys('A')).toEqual(new Set(['tags']));
 	});
 
+	it('discard(id) after a failed save clears the error state', async () => {
+		const { save, calls } = fakeSave();
+		const a = new Autosaver<F>(save);
+		a.set('A', 'note', 'x');
+		const f = a.flush();
+		await settle();
+		calls[0].reject(new Error('404'));
+		expect(await f).toBe(false);
+		expect(a.state).toBe('error');
+		a.discard('A');
+		expect(a.state).toBe('saved');
+		expect(await a.flush()).toBe(true);
+	});
+
 	it('discard(id) drops pending edits of a deleted item', async () => {
 		const { save, calls } = fakeSave();
 		const a = new Autosaver<F>(save);

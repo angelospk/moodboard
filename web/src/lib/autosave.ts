@@ -85,6 +85,10 @@ export class Autosaver<F extends Record<string, unknown>> {
 		this.#pending.delete(id);
 		this.#failed.delete(id);
 		for (const job of this.#outstanding) if (job.id === id) job.dropped = true;
+		// Nothing in flight: settle the state now, or an error of the deleted item stays shown.
+		if (this.#outstanding.length === 0 && this.state === 'error') {
+			this.#emit(this.#failed.size ? 'error' : this.#pending.size ? 'pending' : 'saved');
+		}
 	}
 
 	async #send(job: Job<F>) {
