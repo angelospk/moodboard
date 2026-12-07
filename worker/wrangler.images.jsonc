@@ -5,5 +5,7 @@
 	"compatibility_date": "2026-11-01",
 	"workers_dev": false,
 	"routes": [{ "pattern": "images.haroldpoi.dev/mbinspirations/*", "zone_name": "haroldpoi.dev" }],
+	// Signed mode reads the bucket only through this binding (README: "Signed image URLs").
+	"r2_buckets": [{ "binding": "BUCKET", "bucket_name": "moodboard-images" }],
 	"observability": { "enabled": true }
 }

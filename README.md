@@ -127,9 +127,11 @@ image (`/files/{id}`, optionally `?thumb=480x0`) it makes a WebP at 1600 px (480
 **Cold path (measured 0.4-0.9 s, was 1.6-14.8 s).** The Worker asks the backend only for the storage key
 (`GET .../files/{id}/src`, header `X-MB-Resolve`; the backend checks public/private on every call and
 answers 404 without the secret), then resizes the file straight from the image bucket
-(`env.IMAGES`), so the 1-7 MB original never crosses the home connection. The key never reaches the
-visitor, and the raw bucket file is never served: the answer must carry Cloudflare's `cf-resized`
-header, else the old path runs (backend streams the cleaned file, then Cloudflare resizes it). The
+(`env.IMAGES`), so the 1-7 MB original never crosses the home connection. The backend names only clean
+copies, never the original: `crops_<name>/…` (the whole image without metadata, frames of an animation
+kept; made by the first view through the old path) and the re-encoded `thumbs_<name>/…` thumbnail. The
+Worker refuses any other key. The key never reaches the visitor, and the answer must carry Cloudflare's
+`cf-resized` header, else the old path runs (backend serves the clean copy, then Cloudflare resizes it). The
 same fallback covers a missing or different secret (the resolver's 404 is not trusted: the old route
 decides), a resolver error or a 1.5 s timeout. Setup: the same random
 value in `MB_RESOLVE_SECRET` (`~/.local/share/moodboard/ai.env`, read by the backend) and in the Worker
@@ -170,10 +172,13 @@ asks `POST /api/mb/images/signed {ids}` (owner's images only; answer `{"<id>/<fi
 and adds `&exp=..&sig=..` to each CDN URL: `sig` is base64url(HMAC-SHA256(secret, "<path>\n<exp>")) of
 the decoded path `/mbinspirations/<id>/<stored name>`, valid 12-24 hours and the same for 12 hours, so the
 browser keeps reusing the image. A signed answer is `private, max-age=<time left, at most a day>,
-must-revalidate`. In signed mode the image Worker reads the stored file itself and resizes it with the
-Images binding `TRANSFORM` (billed like before: each file and size once a month); no URL with a lasting
-pass exists. Public boards do not use these URLs and keep working; their Worker then gets 403 from the
-bucket and uses the origin path (the VPS sends the cleaned file). To turn it on, in this order:
+must-revalidate`. In signed mode the image Worker reads the stored file only through the private R2
+binding `BUCKET` (in `worker/wrangler.images.jsonc`; without it every signed request gets 503) and resizes
+it with the Images binding `TRANSFORM` (billed like before: each file and size once a month); no URL with
+a lasting pass exists. It keeps each resized copy in the edge cache after the signature check (key: path,
+size, format; not the signature), so a new signature or a browser cache miss does not transform again.
+Public boards do not use these URLs and keep working; their Worker then gets no answer from the bucket and
+uses the origin path (the VPS sends the clean copy). To turn it on, in this order:
 
 1. Make a random secret: `openssl rand -base64 32`.
 2. Backend: add `MB_IMAGE_SIGN_SECRET=<secret>` to `~/.local/share/moodboard/ai.env`, then `server/deploy.sh`.
@@ -183,13 +188,17 @@ bucket and uses the origin path (the VPS sends the cleaned file). To turn it on,
    request gets the stored file unresized).
 4. Web app: build and deploy it with `VITE_IMAGE_SIGNED=1`. Without it the app asks for no signatures
    (no extra request on a page load).
-5. Check in the Cloudflare dashboard that the bucket `moodboard-images` has no public `r2.dev` URL and
-   no other custom domain (they would skip the Worker).
-6. Switch it on: add `"vars": { "REQUIRE_SIGNED": "1" }` to `worker/wrangler.images.jsonc` and deploy it
-   (`npx wrangler deploy -c wrangler.images.jsonc`). Check: an image URL without `exp`/`sig` gives 403; the
-   app and a public board `/s/<id>` still show images. Optional: remove `"IMAGES"` from the vars of
-   `worker/wrangler.jsonc` and deploy it, so the public Worker does not try the bucket first (one 403 per
-   cold image). To switch it off, remove the var and deploy.
+5. Switch it on: add `"vars": { "REQUIRE_SIGNED": "1" }` to `worker/wrangler.images.jsonc` and deploy it
+   (`npx wrangler deploy -c wrangler.images.jsonc`; the `BUCKET` binding is already in that file). Check:
+   an image URL without `exp`/`sig` gives 403; the app and a public board `/s/<id>` still show images.
+6. Manual, after the deploy works: turn off public access on the bucket. Cloudflare dashboard → R2 →
+   `moodboard-images` → Settings → Custom Domains → `…` next to `images.haroldpoi.dev` → **Disable domain**
+   (not Remove: the hostname and its DNS record stay, so the Worker route keeps answering); then under
+   Public Development URL, if `r2.dev` is on, **Disable**. Check: a signed URL still loads (the Worker uses
+   the binding), and `curl -I` of a stored file's URL without `exp`/`sig` gives 403 from the Worker.
+   Optional: remove `"IMAGES"` from the vars of `worker/wrangler.jsonc` and deploy it, so the public Worker
+   does not try the bucket first (one failed request per cold image). To switch signed mode off, enable the
+   domain again first, then remove the var and deploy.
 
 URLs from before step 6 stop working, but copies already in a browser's cache stay there until they end
 (up to a year, as before).
