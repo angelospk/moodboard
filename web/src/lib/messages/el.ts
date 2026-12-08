@@ -54,6 +54,7 @@ export const el = {
 	'home.emptyTitle': 'Εδώ θα ζουν τα moodboards σου.',
 	'home.emptyBody': 'Ξεκίνα ένα project και πρόσθεσε την πρώτη εικόνα.',
 	'home.noMatch': 'Καμία εικόνα με αυτά τα φίλτρα.',
+	'home.noImagesHere': 'Δεν υπάρχουν εικόνες εδώ ακόμα.',
 	'home.addImage': 'Πρόσθεσε μια εικόνα →',
 
 	'common.imageCollageNone': 'χωρίς εικόνες',

@@ -933,8 +933,14 @@
 		</div>
 	{:else if filtered.length === 0}
 		<p class="empty">
-			{t('home.noMatch')}
-			<a href="/new">{t('home.addImage')}</a>
+			{#if query.trim() || level || meaning}
+				<!-- The filters hide the images: the way out is to clear them, not to add another image. -->
+				{t('home.noMatch')}
+				<button type="button" class="btn ghost" onclick={() => (clearMeaning(), (level = ''))}>{t('sources.clear')}</button>
+			{:else}
+				{t('home.noImagesHere')}
+				<a href="/new">{t('home.addImage')}</a>
+			{/if}
 		</p>
 	{:else if sections}
 		<div class="psecs">

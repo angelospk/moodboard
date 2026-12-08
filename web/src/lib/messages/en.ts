@@ -55,6 +55,7 @@ export const en: Record<keyof typeof el, string> = {
 	'home.emptyTitle': 'Your moodboards will live here.',
 	'home.emptyBody': 'Start a project and add your first image.',
 	'home.noMatch': 'No image matches these filters.',
+	'home.noImagesHere': 'No images here yet.',
 	'home.addImage': 'Add an image →',
 
 	'common.imageCollageNone': 'no images',

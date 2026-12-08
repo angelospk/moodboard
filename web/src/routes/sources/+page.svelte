@@ -139,7 +139,7 @@
 			placeholder={t('sources.searchPlaceholder')}
 			aria-label={t('home.search')}
 		/>
-		<select bind:value={project} aria-label="Project">
+		<select bind:value={project} aria-label={t('common.project')}>
 			<option value="">{t('common.allProjects')}</option>
 			{#each data.projects as p (p.id)}
 				<option value={p.id}>{p.name}</option>
@@ -168,7 +168,9 @@
 		</p>
 	{/if}
 
-	{#if allSites === 0}
+	{#if data.error}
+		<!-- The error above says why the list is empty; an "add your first image" here would mislead. -->
+	{:else if allSites === 0}
 		<div class="empty">
 			<p>{t('sources.none')}</p>
 			<p class="muted">
@@ -176,7 +178,10 @@
 			</p>
 		</div>
 	{:else if !grouped.sources.length}
-		<div class="empty"><p>{t('sources.noMatch')}</p></div>
+		<div class="empty">
+			<p>{t('sources.noMatch')}</p>
+			<button type="button" class="btn ghost" onclick={clear}>{t('sources.clear')}</button>
+		</div>
 	{/if}
 
 	<datalist id="source-project-names">
