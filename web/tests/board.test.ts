@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ZONE_GAP, layoutTargets, sameLayout, separateFrom, viewerList, zoneBox, type CardNode, type Rect } from '../src/routes/map/board';
+import { ZONE_GAP, fitView, gapBetween, layoutTargets, sameLayout, separateFrom, viewerList, zoneBox, type CardNode, type Rect } from '../src/routes/map/board';
 import type { Inspiration } from '../src/lib/types';
 
 const overlaps = (a: Rect, b: Rect, gap = ZONE_GAP) =>
@@ -122,5 +122,64 @@ describe('sameLayout', () => {
 		expect(sameLayout(old, [row('1', ['b', 'a']), row('2', [])])).toBe(false);
 		expect(sameLayout(old, [row('1', ['a'])])).toBe(false);
 		expect(sameLayout(old, [row('1', ['a']), row('3', [])])).toBe(false);
+	});
+});
+
+describe('layoutTargets keeps its structure when notes change card heights', () => {
+	// baseH = the picture part of a card; h = picture plus the notes under it.
+	const card = (i: number, zone: string | null, baseH: number, extra: number): CardNode =>
+		({ id: `i:${i}`, zone, item: {} as CardNode['item'], w: 100, h: baseH + extra, baseH, x: 0, y: 0, fx: null, fy: null }) as CardNode;
+	const bases = [80, 140, 60, 120, 90, 70, 150, 100, 110];
+	const extras = [0, 60, 20, 0, 40, 10, 0, 30, 25];
+	const zoneOf = (i: number) => (i < 5 ? 'a' : i < 8 ? 'b' : null);
+	const groups = (cards: CardNode[]) => {
+		const by = new Map<string, CardNode[]>();
+		for (const c of cards) {
+			const k = c.zone ?? '\u0000none';
+			by.set(k, [...(by.get(k) ?? []), c]);
+		}
+		return [...by].map(([key, nodes]) => ({ key, nodes }));
+	};
+	const off = layoutTargets(groups(bases.map((b, i) => card(i, zoneOf(i), b, 0))), 1.6);
+	const on = layoutTargets(groups(bases.map((b, i) => card(i, zoneOf(i), b, extras[i]))), 1.6);
+
+	it('every card keeps its x (its column and its zone)', () => {
+		for (const [id, p] of off) expect(on.get(id)!.x).toBeCloseTo(p.x, 6);
+	});
+
+	it('notes only push cards down, never up', () => {
+		for (const [id, p] of off) expect(on.get(id)!.y).toBeGreaterThanOrEqual(p.y - 1e-6);
+	});
+
+	it('the first card of the board does not move', () => {
+		expect(on.get('i:0')!.y).toBeCloseTo(off.get('i:0')!.y, 6);
+	});
+});
+
+describe('gapBetween', () => {
+	const n = (zone: string | null) => ({ zone }) as CardNode;
+	it('keeps untagged cards as far from a zone as two zones are from each other', () => {
+		expect(gapBetween(n(null), n('a'))).toEqual(gapBetween(n('b'), n('a')));
+		expect(gapBetween(n('a'), n(null))).toEqual(gapBetween(n('a'), n('b')));
+	});
+});
+
+describe('fitView', () => {
+	const opts = { minK: 0.6, maxK: 1.25, margin: 48, top: 8 };
+	it('centres a board that fits', () => {
+		const v = fitView({ minX: -100, minY: -50, maxX: 100, maxY: 50 }, 1000, 800, opts);
+		expect(v.k).toBe(1.25);
+		expect(v.x).toBeCloseTo(500, 6);
+		expect(v.y).toBeCloseTo(400 + 8, 6);
+	});
+	it('starts at the top of a board taller than the screen', () => {
+		const v = fitView({ minX: -100, minY: -2000, maxX: 100, maxY: 2000 }, 1000, 800, opts);
+		expect(v.k).toBe(0.6);
+		expect(v.y + -2000 * v.k).toBeCloseTo(opts.margin, 6);
+		expect(v.x).toBeCloseTo(500, 6);
+	});
+	it('starts at the left of a board wider than the screen', () => {
+		const v = fitView({ minX: -3000, minY: -10, maxX: 3000, maxY: 10 }, 400, 800, { ...opts, margin: 16 });
+		expect(v.x + -3000 * v.k).toBeCloseTo(16, 6);
 	});
 });

@@ -24,9 +24,11 @@
 	import type PocketBase from 'pocketbase';
 	import type { Inspiration } from '#lib/types.js';
 	import { deletePosition, savePositions, thumbUrl } from '#lib/inspirations.js';
+	import { aspectOf, rememberAspect } from '#lib/aspects.js';
 	import {
 		anchorForce,
 		CARD_GAP,
+		fitView,
 		groupKey,
 		layoutTargets,
 		rectCollide,
@@ -101,6 +103,10 @@
 	const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 	const K_MIN = 0.15;
 	const AUTO_FIT_MIN = 0.6;
+	/** With notes shown, the automatic fit keeps them readable (12.5px notes at ≥ 0.85 ≈ 10.6px). */
+	const AUTO_FIT_NOTES = 0.85;
+	/** Card padding around the picture (6px each side). */
+	const CARD_PAD = 12;
 	const K_MAX = 4;
 	/** Room the dock takes at the bottom of the canvas, screen px. */
 	const DOCK_SPACE = 80;
@@ -129,6 +135,11 @@
 	let fitPending = true;
 	let dragId: string | null = null;
 	let reduced = false;
+	/** Hidden until the first layout is settled, so the board appears in place instead of drifting. */
+	let ready = $state(false);
+	/** Until then, a measured size change settles the layout at once instead of animating it. */
+	let settleUntil = 0;
+	let loadRun = 0;
 
 	const zones = $derived.by(() => {
 		const count = new Map<string, number>();
@@ -182,6 +193,41 @@
 
 	function estimateH() {
 		return Math.round(size * 0.78) + 12;
+	}
+
+	/** Shape of the card's picture (crop included), from the cache of shapes seen before. */
+	function cardAspect(item: Inspiration): number | undefined {
+		const ar = aspectOf(item.id);
+		if (!ar) return undefined;
+		return item.crop ? (ar * item.crop.w) / item.crop.h : ar;
+	}
+
+	/** Picture height of a card at the current size, when its shape is known. */
+	function knownBaseH(item: Inspiration): number | undefined {
+		const ar = cardAspect(item);
+		return ar ? Math.round((size - CARD_PAD) / ar) + CARD_PAD : undefined;
+	}
+
+	/** Load the shapes of up to `max` pictures not seen before, for at most `ms`. The files land in the
+	 *  HTTP cache, so the cards then show them at once. */
+	function preloadShapes(list: Inspiration[], ms = 1200, max = 150): Promise<void> {
+		const todo = list.filter((i) => !aspectOf(i.id)).slice(0, max);
+		if (!todo.length || typeof Image === 'undefined') return Promise.resolve();
+		const loads = todo.map(
+			(item) =>
+				new Promise<void>((done) => {
+					const src = item.crop && item.crop.w < 0.6 ? urlOf(item) : thumbUrl(urlOf(item));
+					if (!src) return done();
+					const img = new Image();
+					img.onload = () => {
+						if (img.naturalWidth && img.naturalHeight) rememberAspect(item.id, img.naturalWidth / img.naturalHeight);
+						done();
+					};
+					img.onerror = () => done();
+					img.src = src;
+				})
+		);
+		return Promise.race([Promise.all(loads).then(() => {}), new Promise<void>((r) => setTimeout(r, ms))]);
 	}
 
 	function groupsOf(list: CardNode[]): Group[] {
@@ -255,7 +301,8 @@
 				item,
 				zone: item.tags?.[0] ?? null,
 				w: prev?.w ?? size,
-				h: prev?.h ?? estimateH(),
+				h: prev?.h ?? knownBaseH(item) ?? estimateH(),
+				baseH: prev?.baseH ?? knownBaseH(item),
 				x: m?.x,
 				y: m?.y,
 				vx: prev?.vx ?? 0,
@@ -292,20 +339,30 @@
 		nodes = next;
 		if (!next.length) {
 			sim?.stop();
+			ready = true;
 			return;
 		}
 		ensureSim(next);
 		if (fresh) {
 			autoFit = true;
-			// Settle most of the layout before the first paint, then fit to it.
-			sim!.stop();
-			sim!.alpha(1);
-			sim!.tick(next.length > 600 ? 60 : 160);
-			void tick().then(() => {
-				onTick();
+			ready = false;
+			const run = ++loadRun;
+			// Learn the shapes of pictures not seen before, then settle the whole layout before the
+			// board shows, so it appears in place instead of drifting as the pictures arrive.
+			void preloadShapes(list).then(async () => {
+				if (run !== loadRun) return;
+				for (const n of nodes) {
+					const bh = knownBaseH(n.item);
+					if (bh == null || n.baseH != null) continue;
+					n.baseH = bh;
+					n.h = bh;
+				}
+				await tick();
+				settleNow(nodes.length > 600 ? 60 : 200);
 				fit(false);
-				fitPending = true;
-				reheat(0.3);
+				fitPending = false;
+				settleUntil = performance.now() + 1500;
+				ready = true;
 			});
 		} else if (!settled) {
 			if (added) fitPending = true;
@@ -331,6 +388,17 @@
 			sim.stop();
 		}
 		sim.nodes(list);
+	}
+
+	/** Run the layout to rest right now, without motion. */
+	function settleNow(ticks = 140) {
+		if (!sim || !nodes.length) return;
+		refreshAnchors();
+		sim.stop();
+		sim.alpha(1);
+		sim.tick(ticks);
+		sim.alpha(0);
+		onTick();
 	}
 
 	function reheat(alpha: number) {
@@ -396,17 +464,26 @@
 			const w = el.offsetWidth;
 			const h = el.offsetHeight;
 			if (!w || !h) continue;
-			if (Math.abs(w - n.w) > 0.5 || Math.abs(h - n.h) > 0.5) {
+			const shot = el.querySelector<HTMLElement>('.shot');
+			const bh = shot ? shot.offsetHeight + CARD_PAD : h;
+			if (Math.abs(w - n.w) > 0.5 || Math.abs(h - n.h) > 0.5 || Math.abs(bh - (n.baseH ?? -1)) > 0.5) {
 				n.w = w;
 				n.h = h;
+				n.baseH = bh;
 				changed = true;
 			}
 		}
-		if (changed) {
-			refreshAnchors();
-			drawZones();
-			reheat(0.3);
+		if (!changed) return;
+		if (!ready) return; // the first layout runs once the shapes are known
+		if (performance.now() < settleUntil) {
+			// Still the first moment after the board appeared: fix it in place, no drift.
+			settleNow();
+			if (autoFit) fit(false);
+			return;
 		}
+		refreshAnchors();
+		drawZones();
+		reheat(0.3);
 	}
 
 	function registerCard(id: string) {
@@ -438,7 +515,12 @@
 	function imgReady(el: HTMLImageElement) {
 		const done = () => {
 			el.dataset.loaded = '1';
-			if (el.naturalWidth && el.naturalHeight) el.parentElement?.style.setProperty('--ar', String(el.naturalWidth / el.naturalHeight));
+			if (el.naturalWidth && el.naturalHeight) {
+				const ar = el.naturalWidth / el.naturalHeight;
+				el.parentElement?.style.setProperty('--ar', String(ar));
+				const id = el.closest<HTMLElement>('.node')?.dataset.item;
+				if (id) rememberAspect(id, ar);
+			}
 		};
 		if (el.complete && el.naturalWidth) done();
 		el.addEventListener('load', done);
@@ -458,8 +540,10 @@
 		untrack(() => {
 			for (const n of nodes) {
 				const ratio = n.w ? n.h / n.w : 1;
+				const baseRatio = n.w && n.baseH != null ? n.baseH / n.w : null;
 				n.w = s;
 				n.h = Math.round(s * ratio);
+				if (baseRatio != null) n.baseH = Math.round(s * baseRatio);
 			}
 			refreshAnchors();
 			reheat(0.35);
@@ -504,15 +588,14 @@
 			maxY = Math.max(maxY, (n.y ?? 0) + n.h / 2 + pad);
 		}
 		if (!Number.isFinite(minX)) return;
-		const margin = W < 500 ? 16 : 48;
-		// The automatic fit keeps cards readable: it stops at AUTO_FIT_MIN and centres the board.
-		// The fit button (explicit) still shows everything.
-		const k = clamp(
-			Math.min((W - margin * 2) / Math.max(1, maxX - minX), (H - margin * 2) / Math.max(1, maxY - minY)),
-			explicit ? K_MIN : AUTO_FIT_MIN,
-			1.25
-		);
-		view = { k, x: W / 2 - ((minX + maxX) / 2) * k, y: H / 2 + 8 - ((minY + maxY) / 2) * k };
+		// The automatic fit keeps cards (and notes) readable; a board larger than the screen then
+		// starts at its top-left. The fit button (explicit) still shows everything.
+		view = fitView({ minX, minY, maxX, maxY }, W, H, {
+			minK: explicit ? K_MIN : notesOn ? AUTO_FIT_NOTES : AUTO_FIT_MIN,
+			maxK: 1.25,
+			margin: W < 500 ? 16 : 48,
+			top: 8
+		});
 	}
 
 	function zoomAt(clientX: number, clientY: number, factor: number) {
@@ -1073,7 +1156,7 @@
 	ondragleave={onDragLeave}
 	ondrop={onDrop}
 >
-	<div class="world" style:transform="translate({view.x}px, {view.y}px) scale({view.k})" style:--k={view.k}>
+	<div class="world" class:pending={!ready} style:transform="translate({view.x}px, {view.y}px) scale({view.k})" style:--k={view.k}>
 		{#each zones as z (z.tag)}
 			{@const c = colors.get(z.tag)}
 			<div
@@ -1129,6 +1212,7 @@
 					<div
 						class="shot"
 						class:cropped={!!item.crop}
+						style:--ar={aspectOf(item.id)}
 						style:--cx={item.crop?.x}
 						style:--cy={item.crop?.y}
 						style:--cw={item.crop?.w}
@@ -1236,6 +1320,11 @@
 		width: 0;
 		height: 0;
 		transform-origin: 0 0;
+		transition: opacity 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+	}
+	/* Laid out but not shown yet: the board appears once, in place. */
+	.world.pending {
+		opacity: 0;
 	}
 
 	/* ------------------------------------------------------------ zones */
@@ -1407,8 +1496,9 @@
 			transition: none;
 		}
 	}
+	/* Until the picture loads, its frame takes the shape seen on an earlier visit (else 4:3). */
 	.shot img:not([data-loaded]) {
-		aspect-ratio: 4 / 3;
+		aspect-ratio: var(--ar, 4 / 3);
 	}
 	/* Cropped card: the frame takes the crop's shape and the whole image moves inside it. */
 	.shot.cropped {

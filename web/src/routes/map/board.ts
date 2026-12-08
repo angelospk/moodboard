@@ -11,6 +11,9 @@ export interface CardNode extends SimulationNodeDatum {
 	/** Measured card box, world px. */
 	w: number;
 	h: number;
+	/** Height of the picture part (the card without its notes). The layout's shape comes from it, so
+	 *  showing or hiding notes only pushes cards down and never moves them to another column. */
+	baseH?: number;
 }
 
 /** Zone rect padding around its cards; the top leaves room for the label. */
@@ -101,38 +104,52 @@ export interface Group {
 export function layoutTargets(groups: Group[], aspect = 1.6): Map<string, { x: number; y: number }> {
 	const a = Math.min(2.2, Math.max(0.4, aspect));
 	const shape = Math.sqrt(Math.min(1.6, Math.max(0.8, a)));
+	const base = (n: CardNode) => n.baseH ?? n.h;
 	const boxes = groups.map((g) => {
 		// Pinned cards stay where the user put them; only free cards get slots.
 		const free = g.nodes.filter((n) => n.fx == null || n.fy == null);
 		let area = 0;
 		let maxW = 0;
 		for (const n of free) {
-			area += (n.w + CARD_GAP) * (n.h + CARD_GAP);
+			area += (n.w + CARD_GAP) * (base(n) + CARD_GAP);
 			maxW = Math.max(maxW, n.w);
 		}
-		// Masonry: cards share one width, so each goes to the shortest column.
+		// Masonry: cards share one width, so each goes to the shortest column. Columns are chosen by
+		// the picture heights only; the real heights (with notes) then stack in those columns.
 		const colW = maxW + CARD_GAP;
 		const cols = Math.max(1, Math.min(free.length, Math.round((Math.sqrt(area) * shape) / colW)));
+		const baseCols = new Array<number>(cols).fill(0);
 		const heights = new Array<number>(cols).fill(0);
 		const slots = new Map<string, { x: number; y: number }>();
 		for (const n of free) {
 			let c = 0;
-			for (let i = 1; i < cols; i++) if (heights[i] < heights[c] - 1) c = i;
+			for (let i = 1; i < cols; i++) if (baseCols[i] < baseCols[c] - 1) c = i;
+			baseCols[c] += base(n) + CARD_GAP;
 			slots.set(n.id, { x: c * colW + maxW / 2, y: heights[c] + n.h / 2 });
 			heights[c] += n.h + CARD_GAP;
 		}
 		const innerW = cols * colW - CARD_GAP;
 		const innerH = Math.max(0, Math.max(...heights) - CARD_GAP);
-		return { g, free, slots, w: innerW + ZONE_PAD * 2, h: innerH + ZONE_PAD + ZONE_PAD_TOP };
+		const baseInnerH = Math.max(0, Math.max(...baseCols) - CARD_GAP);
+		return {
+			g,
+			free,
+			slots,
+			w: innerW + ZONE_PAD * 2,
+			h: innerH + ZONE_PAD + ZONE_PAD_TOP,
+			baseH: baseInnerH + ZONE_PAD + ZONE_PAD_TOP
+		};
 	}).filter((b) => b.free.length > 0);
 
-	const total = boxes.reduce((s, b) => s + (b.w + ZONE_GAP) * (b.h + ZONE_GAP), 0);
+	const total = boxes.reduce((s, b) => s + (b.w + ZONE_GAP) * (b.baseH + ZONE_GAP), 0);
 	const rowMax = Math.max(Math.sqrt(total * a) * 1.05, ...boxes.map((b) => b.w));
 	const placed: { x: number; y: number }[] = [];
 	const rows: { from: number; to: number; width: number }[] = [];
 	let x = 0;
 	let y = 0;
+	let baseY = 0;
 	let rowH = 0;
+	let baseRowH = 0;
 	let rowStart = 0;
 	for (const b of boxes) {
 		if (x > 0 && x + b.w > rowMax) {
@@ -140,14 +157,18 @@ export function layoutTargets(groups: Group[], aspect = 1.6): Map<string, { x: n
 			rowStart = placed.length;
 			x = 0;
 			y += rowH + ZONE_GAP;
+			baseY += baseRowH + ZONE_GAP;
 			rowH = 0;
+			baseRowH = 0;
 		}
 		placed.push({ x, y });
 		x += b.w + ZONE_GAP;
 		rowH = Math.max(rowH, b.h);
+		baseRowH = Math.max(baseRowH, b.baseH);
 	}
 	rows.push({ from: rowStart, to: placed.length, width: x - ZONE_GAP });
-	const height = y + rowH;
+	// Centred on the origin by the picture-only height, so notes grow the board downward only.
+	const height = baseY + baseRowH;
 	const width = Math.max(0, ...rows.map((r) => r.width));
 	for (const r of rows) {
 		// Centre each shelf, then the whole block on the origin.
@@ -210,13 +231,31 @@ export function anchorForce(anchorOf: (n: CardNode) => { x: number; y: number } 
 	return force;
 }
 
-/** Free space two cards keep between them: small inside a zone, room for two zone paddings across. */
+/** Free space two cards keep between them: small inside a group, room for two zone paddings across.
+ *  Untagged cards keep the same distance from a zone as another zone does, so they never read as
+ *  part of the nearest zone. */
 export function gapBetween(a: CardNode, b: CardNode): { x: number; y: number } {
 	if (a.zone === b.zone) return { x: CARD_GAP, y: CARD_GAP };
-	if (a.zone !== null && b.zone !== null) {
-		return { x: ZONE_PAD * 2 + ZONE_GAP, y: ZONE_PAD + ZONE_PAD_TOP + ZONE_GAP };
-	}
-	return { x: ZONE_PAD + CARD_GAP, y: ZONE_PAD_TOP + CARD_GAP };
+	return { x: ZONE_PAD * 2 + ZONE_GAP, y: ZONE_PAD + ZONE_PAD_TOP + ZONE_GAP };
+}
+
+/**
+ * The view (`k` zoom, `x`/`y` screen offset) that shows `b` (world bounds) in a W×H screen. The zoom
+ * stays in [minK, maxK]. A board that fits is centred; one that does not starts at its top (and at
+ * its left when it is too wide), so the first thing seen is the first zone, not the middle of one.
+ */
+export function fitView(
+	b: { minX: number; minY: number; maxX: number; maxY: number },
+	W: number,
+	H: number,
+	o: { minK: number; maxK: number; margin: number; top: number }
+): { k: number; x: number; y: number } {
+	const bw = Math.max(1, b.maxX - b.minX);
+	const bh = Math.max(1, b.maxY - b.minY);
+	const k = Math.min(o.maxK, Math.max(o.minK, Math.min((W - o.margin * 2) / bw, (H - o.margin * 2) / bh)));
+	const x = bw * k <= W - o.margin * 2 ? W / 2 - ((b.minX + b.maxX) / 2) * k : o.margin - b.minX * k;
+	const y = bh * k <= H - o.margin * 2 ? H / 2 + o.top - ((b.minY + b.maxY) / 2) * k : o.margin - b.minY * k;
+	return { k, x, y };
 }
 
 /**
