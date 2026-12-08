@@ -150,7 +150,7 @@
 
 		<div class="fields">
 			<label>
-				<span>Project</span>
+				<span>{t('common.project')}</span>
 				<select bind:value={projectId}>
 					<option value="">{t('common.noProjectOption')}</option>
 					{#each data.projects as p (p.id)}<option value={p.id}>{p.name}</option>{/each}
@@ -171,7 +171,7 @@
 			</label>
 
 			<div class="wide field">
-				<label for="tags">Tags <em>{t('new.tagsLimit')}</em>{#if aiBusy} <em>✦ {t('ai.filling')}</em>{/if}</label>
+				<label for="tags">{t('common.tags')} <em>{t('new.tagsLimit')}</em>{#if aiBusy} <em>✦ {t('ai.filling')}</em>{/if}</label>
 				<TagInput id="tags" bind:tags suggestions={data.tags} placeholder={t('new.tagsPlaceholder')} />
 			</div>
 		</div>

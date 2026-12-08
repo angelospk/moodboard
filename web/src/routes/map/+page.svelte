@@ -318,7 +318,7 @@
 	const UPLOADS_AT_ONCE = 3;
 
 	/** Show every image at once where it was added, under its final id, and upload in the background
-	 *  (3 at a time). A failed upload takes its card away again and says why. */
+	 *  (3 at a time). A failed upload takes its card away again, says why and offers to try again. */
 	async function addFiles(files: File[], spot: Spot) {
 		const userId = data.userId;
 		if (!userId) {
@@ -333,6 +333,7 @@
 		const lvl = level || null;
 		const cols = Math.ceil(Math.sqrt(files.length));
 		const queue: { id: string; file: File }[] = [];
+		const spots = new Map<string, { x: number; y: number }>();
 		const now = new Date().toISOString();
 		files.forEach((file, i) => {
 			try {
@@ -347,6 +348,7 @@
 			const y = spot.y + Math.floor(i / cols) * (size * 0.9 + CARD_GAP);
 			localUrls = { ...localUrls, [id]: URL.createObjectURL(file) };
 			board?.place(id, x, y);
+			spots.set(id, { x, y });
 			const row: Inspiration = {
 				id, project_id: projectId, image_path: '', source_url: null, source_title: null, source_project: null, image_url: null,
 				crop: null, note: '', tags, level: lvl, regions: [], suggestion: null, colors: [], created_at: now, updated_at: now
@@ -379,7 +381,16 @@
 				const { [id]: _, ...rest } = localUrls;
 				localUrls = rest;
 				const name = file.name && file.name !== 'image.png' ? `${file.name}: ` : '';
-				toast({ text: name + errText(err, t('map.imageNotSaved')), tone: 'error' }, 8000);
+				// The file is still in memory: one click puts it back where it was and tries again.
+				const again = { x: spots.get(id)?.x ?? spot.x, y: spots.get(id)?.y ?? spot.y, zone: spot.zone };
+				toast(
+					{
+						text: name + errText(err, t('map.imageNotSaved')),
+						tone: 'error',
+						action: { label: t('item.retry'), run: () => void addFiles([file], again) }
+					},
+					15000
+				);
 			} finally {
 				const next = new Set(uploading);
 				next.delete(id);

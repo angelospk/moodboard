@@ -48,6 +48,7 @@ body { margin: 0; background: var(--bg); }
 button, input, textarea, select { font: inherit; color: inherit; }
 button { cursor: pointer; border: 1px solid var(--line); background: var(--surface); border-radius: var(--r-ctl); padding: 0.45rem 0.9rem; }
 button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+button:disabled, .btn:disabled { opacity: 0.45; cursor: not-allowed; }
 input, textarea, select { border: 1px solid var(--line); background: var(--surface); border-radius: var(--r-ctl); padding: 0.45rem 0.6rem; }
 a { color: inherit; }
 h1, h2 { font-family: var(--font-serif); }

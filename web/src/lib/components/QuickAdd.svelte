@@ -233,7 +233,7 @@
 		</label>
 
 		<div class="field">
-			<span>Tags <em>{t('new.tagsLimit')}</em>{#if aiBusy} <em>✦ {t('ai.filling')}</em>{/if}</span>
+			<span>{t('common.tags')} <em>{t('new.tagsLimit')}</em>{#if aiBusy} <em>✦ {t('ai.filling')}</em>{/if}</span>
 			<TagInput bind:tags {suggestions} placeholder={t('tags.placeholder')} />
 		</div>
 
@@ -246,7 +246,7 @@
 				</select>
 			</label>
 			<label class="field">
-				<span>Project</span>
+				<span>{t('common.project')}</span>
 				<select bind:value={projectId}>
 					<option value="">{t('common.noProject')}</option>
 					{#each projects as p (p.id)}<option value={p.id}>{p.name}</option>{/each}

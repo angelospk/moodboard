@@ -15,6 +15,8 @@ export const el = {
 	'common.sources': 'Πηγές',
 	'common.levels': 'Επίπεδα',
 	'common.level': 'Επίπεδο',
+	'common.project': 'Project',
+	'common.tags': 'Tags',
 	'common.newImage': 'Νέα εικόνα',
 	'common.newImagePlus': '+ Νέα εικόνα',
 	'common.newProjectPlus': '+ Νέο project',

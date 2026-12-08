@@ -333,7 +333,7 @@
 				</label>
 
 				<div class="field">
-					<label class="lbl" for="item-tags">Tags</label>
+					<label class="lbl" for="item-tags">{t('common.tags')}</label>
 					<TagInput
 						id="item-tags"
 						bind:tags={() => tags, (v) => ((tags = v), change('tags', v))}
@@ -366,7 +366,7 @@
 				/>
 
 				<label class="field">
-					<span class="lbl">Project</span>
+					<span class="lbl">{t('common.project')}</span>
 					<select bind:value={() => projectId, (v) => ((projectId = v), change('project_id', v || null))}>
 						<option value="">{t('common.noProject')}</option>
 						{#each data.projects as p (p.id)}<option value={p.id}>{p.name}</option>{/each}

@@ -16,6 +16,8 @@ export const en: Record<keyof typeof el, string> = {
 	'common.sources': 'Sources',
 	'common.levels': 'Levels',
 	'common.level': 'Level',
+	'common.project': 'Project',
+	'common.tags': 'Tags',
 	'common.newImage': 'New image',
 	'common.newImagePlus': '+ New image',
 	'common.newProjectPlus': '+ New project',

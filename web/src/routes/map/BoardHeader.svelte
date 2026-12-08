@@ -179,7 +179,7 @@
 			{/each}
 		</div>
 		{#if tags.length}
-			<p class="slabel">Tags</p>
+			<p class="slabel">{t('common.tags')}</p>
 			<TagChips {tags} {colors} {highlight} ontoggle={ontoggletag} wrap />
 		{/if}
 		<button type="button" class="btn primary done" onclick={() => (filtersOpen = false)}>{t('header.done')}</button>

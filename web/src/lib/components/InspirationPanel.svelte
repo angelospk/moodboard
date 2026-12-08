@@ -318,7 +318,7 @@
 		{/if}
 
 		<div class="field">
-			<label class="lbl" for="panel-tags">Tags</label>
+			<label class="lbl" for="panel-tags">{t('common.tags')}</label>
 			<TagInput
 				id="panel-tags"
 				bind:tags={() => tags, (v) => ((tags = v), change('tags', v))}
