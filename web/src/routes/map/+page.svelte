@@ -562,10 +562,8 @@
 	$effect(() => {
 		const id = viewId;
 		const run = ++similarRun;
-		if (!id || !smart.embed) {
-			viewSimilar = [];
-			return;
-		}
+		viewSimilar = []; // the previous image's strip must not stay clickable while this one loads
+		if (!id || !smart.embed) return;
 		void similarTo(data.pb, id, 'project', 8)
 			.then((r) => {
 				if (run !== similarRun) return;

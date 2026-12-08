@@ -34,8 +34,9 @@
 
 	let text = $state(untrack(() => description));
 	let savedText = $state(untrack(() => description));
-	let describedNow = $state(untrack(() => described));
-	const nudge = $derived(descriptionNudge({ images, described: describedNow, hasText: savedText.trim() !== '' }));
+	// The saved count can arrive late (cached project); a save or Keep here raises it at once.
+	let keptAt = $state(0);
+	const nudge = $derived(descriptionNudge({ images, described: Math.max(described, keptAt), hasText: savedText.trim() !== '' }));
 	let status = $state<'idle' | 'saving' | 'saved' | 'error'>('idle');
 
 	let drafting = $state(false);
@@ -46,15 +47,25 @@
 	// The text of the last save request: a change back to the saved text while a save runs must still go out.
 	let sentText = untrack(() => description);
 
+	// PocketBase writes the whole row: writes to this project go one at a time, so a Keep right after
+	// a blur save cannot bring back the old text, and a draft reads the text just saved.
+	let writes: Promise<unknown> = Promise.resolve();
+	function queued<T>(write: () => Promise<T>): Promise<T> {
+		const p = writes.then(write);
+		writes = p.catch(() => {});
+		return p;
+	}
+
 	async function save(next: string) {
 		if (next === sentText) return;
 		sentText = next;
 		status = 'saving';
 		try {
-			await setProjectDescription(pb, projectId, next, images);
+			const count = images;
+			await queued(() => setProjectDescription(pb, projectId, next, count));
 			if (sentText !== next) return; // a newer save follows and sets the state
 			savedText = next;
-			describedNow = images;
+			keptAt = count;
 			status = 'saved';
 			onsaved();
 		} catch {
@@ -69,6 +80,7 @@
 		drafting = true;
 		error = '';
 		try {
+			await writes;
 			const out = await draftSummary(pb, projectId);
 			if (!out.enabled) {
 				error = t('summary.off');
@@ -84,9 +96,10 @@
 	}
 
 	async function keep() {
-		describedNow = images;
+		const count = images;
+		keptAt = count;
 		try {
-			await markDescribed(pb, projectId, images);
+			await queued(() => markDescribed(pb, projectId, count));
 		} catch {
 			/* the offer only comes back on the next visit */
 		}

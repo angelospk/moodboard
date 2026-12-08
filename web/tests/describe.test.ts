@@ -26,6 +26,12 @@ describe('descriptionNudge (when to offer a new description draft)', () => {
 		expect(descriptionNudge({ images: 7, described: 0, hasText: false })).toBe(7);
 	});
 
+	it('an empty description the owner chose to keep stays quiet until the project grows again', () => {
+		expect(descriptionNudge({ images: 7, described: 7, hasText: false })).toBe(0);
+		// Grown again: the offer counts every image, since none is described.
+		expect(descriptionNudge({ images: 12, described: 7, hasText: false })).toBe(12);
+	});
+
 	it('says nothing when images were removed', () => {
 		expect(descriptionNudge({ images: 10, described: 30, hasText: true })).toBe(0);
 	});

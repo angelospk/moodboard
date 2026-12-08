@@ -11,7 +11,7 @@ export const NUDGE_SHARE = 0.25;
  * `described` is the image count when the description was last saved (or the offer dismissed).
  */
 export function descriptionNudge({ images, described, hasText }: { images: number; described: number; hasText: boolean }): number {
-	if (!hasText) return images >= NUDGE_MIN ? images : 0;
 	const added = images - described;
-	return added >= NUDGE_MIN && added >= NUDGE_SHARE * Math.max(described, 1) ? added : 0;
+	if (added < NUDGE_MIN || added < NUDGE_SHARE * Math.max(described, 1)) return 0;
+	return hasText ? added : images; // no text: every image waits for a description
 }
