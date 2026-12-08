@@ -42,8 +42,15 @@
 
 	let stage = $state<HTMLDivElement | null>(null);
 	let draft = $state<Box | null>(null);
-	/** 'box' = drag a rectangle; 'free' = draw any outline around what matters. */
-	let tool = $state<'box' | 'free'>('box');
+	/** 'box' = drag a rectangle; 'free' = draw any outline around what matters. On a touch screen no
+	 *  tool is on at first, so a finger on the image scrolls the panel; picking a tool draws one region. */
+	const coarse = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
+	let tool = $state<'box' | 'free' | null>(coarse ? null : 'box');
+	const pick = (v: 'box' | 'free') => (tool = coarse && tool === v ? null : v);
+	/** After a region on a touch screen, the finger scrolls again. */
+	const drawn = () => {
+		if (coarse) tool = null;
+	};
 	let stroke = $state<Pt[]>([]);
 	let origin = { x: 0, y: 0 };
 	let pointerId: number | null = null;
@@ -64,7 +71,7 @@
 	}
 
 	function onDown(e: PointerEvent) {
-		if (!editable || !stage || pointerId !== null) return;
+		if (!editable || !tool || !stage || pointerId !== null) return;
 		if (e.pointerType === 'mouse' && e.button !== 0) return;
 		pointerId = e.pointerId;
 		origin = point(e);
@@ -103,12 +110,14 @@
 			if (!r) return;
 			regions = [...regions, r];
 			active = regions.length - 1;
+			drawn();
 			return;
 		}
 		if (!keep || !d || d.w < MIN || d.h < MIN) return;
 		// A new array, so bindable parents see the change.
 		regions = [...regions, { ...d, note: '', rating: null }];
 		active = regions.length - 1;
+		drawn();
 	}
 
 	function onKey(e: KeyboardEvent) {
@@ -130,11 +139,11 @@
 <div class="re">
 	{#if src && editable}
 		<div class="tools" role="group" aria-label={t('editor.tool')}>
-			<button type="button" class:on={tool === 'box'} aria-pressed={tool === 'box'} onclick={() => (tool = 'box')}>
+			<button type="button" class:on={tool === 'box'} aria-pressed={tool === 'box'} onclick={() => pick('box')}>
 				<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3.5" width="11" height="9" rx="1" /></svg>
 				{t('editor.box')}
 			</button>
-			<button type="button" class:on={tool === 'free'} aria-pressed={tool === 'free'} onclick={() => (tool = 'free')}>
+			<button type="button" class:on={tool === 'free'} aria-pressed={tool === 'free'} onclick={() => pick('free')}>
 				<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 11c-1-4 2-8 6-8s5 3 3.5 6S6 14 3 11z" /></svg>
 				{t('editor.free')}
 			</button>
@@ -142,7 +151,7 @@
 	{/if}
 	{#if src}
 		<div
-			class={['stage', editable && 'editable', draft && 'drawing', active !== null && 'focus', c && 'cropped']}
+			class={['stage', editable && tool && 'editable', draft && 'drawing', active !== null && 'focus', c && 'cropped']}
 			style:--r={ratio}
 			bind:this={stage}
 			role="presentation"

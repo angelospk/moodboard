@@ -234,10 +234,9 @@
 		.dock :global(.dbtn.primary) {
 			padding: 0;
 		}
-		.size input {
-			width: 84px;
-		}
-		.size .s {
+		/* Phones zoom with two fingers; the size slider only crowds the dock there. */
+		.size,
+		.size + .sep {
 			display: none;
 		}
 	}

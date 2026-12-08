@@ -134,6 +134,8 @@ export const en: Record<keyof typeof el, string> = {
 	'map.pressPaste': 'Press {mod}V to paste',
 	'map.stillUploading': 'The image is still uploading…',
 	'map.laidOut': 'Laid out again: the places you set are gone',
+	'map.sheetGrow': 'Expand the panel',
+	'map.sheetShrink': 'Shrink the panel',
 	'map.undo': 'Undo',
 	'map.tagNotSaved': 'The tag was not saved',
 	'map.undoFailed': 'Undo failed',
@@ -311,7 +313,7 @@ export const en: Record<keyof typeof el, string> = {
 	'regions.ratingGroup': 'Region {n} rating',
 	'regions.rating': 'Rating {n} of 5',
 	'regions.unrated': 'not rated',
-	'regions.empty': 'Drag on the image to mark a detail.',
+	'regions.empty': 'Pick Box or Freeform, then drag on the image to mark a detail.',
 
 	'editor.tool': 'Marking tool',
 	'editor.box': 'Box',

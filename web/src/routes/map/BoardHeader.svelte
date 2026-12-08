@@ -158,8 +158,8 @@
 		aria-expanded={filtersOpen}
 		onclick={() => (filtersOpen = true)}
 	>
-		<Icon name="filter" size={15} />
-		{t('header.filters')}
+		<Icon name="search" size={15} />
+		{t('header.search')}
 		{#if active}<span class="badge">{active}</span>{/if}
 	</button>
 </header>

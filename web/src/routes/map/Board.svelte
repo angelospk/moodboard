@@ -62,6 +62,8 @@
 		canSave: boolean;
 		/** Screen px on the right covered by the panel (fit and centre avoid it). */
 		rightInset: number;
+		/** Screen px at the bottom covered by the panel sheet on a phone. */
+		bottomInset?: number;
 		onselect: (id: string) => void;
 		/** Open the full-screen viewer for a card without selecting it. Undefined hides the card's button. */
 		onexpand?: (id: string) => void;
@@ -90,6 +92,7 @@
 		seed,
 		canSave,
 		rightInset,
+		bottomInset = 0,
 		onselect,
 		onexpand,
 		onbackground,
@@ -615,14 +618,16 @@
 		const el = stage;
 		if (!n || !el) return;
 		const W = el.clientWidth - rightInset;
-		const H = el.clientHeight - DOCK_SPACE;
+		const H = Math.max(80, el.clientHeight - Math.max(DOCK_SPACE, bottomInset));
 		const sx = view.x + (n.x ?? 0) * view.k;
 		const sy = view.y + (n.y ?? 0) * view.k;
 		const hw = (n.w * view.k) / 2;
 		const hh = (n.h * view.k) / 2;
 		if (sx - hw >= 0 && sx + hw <= W && sy - hh >= 0 && sy + hh <= H) return;
 		autoFit = false;
-		view = { ...view, x: W / 2 - (n.x ?? 0) * view.k, y: H / 2 - (n.y ?? 0) * view.k };
+		// A card taller than the free strip (a phone with the sheet open) shows its top.
+		const y = hh * 2 > H ? 8 + hh - (n.y ?? 0) * view.k : H / 2 - (n.y ?? 0) * view.k;
+		view = { ...view, x: W / 2 - (n.x ?? 0) * view.k, y };
 	}
 
 	const pointers = new Map<number, { x: number; y: number }>();
@@ -1661,10 +1666,19 @@
 	.expand:hover {
 		opacity: 1;
 	}
+	/* Touch screens: a tap opens the card; its full-screen button shows on the selected card only,
+	   so it never sits on every picture or over the region count. */
 	@media (hover: none) {
 		.expand {
-			opacity: 0.85;
+			pointer-events: none;
 		}
+		.node.sel .expand {
+			opacity: 0.9;
+			pointer-events: auto;
+		}
+	}
+	.node.sel .rcount {
+		opacity: 0;
 	}
 	.expand svg {
 		width: 14px;

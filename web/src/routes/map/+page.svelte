@@ -198,14 +198,19 @@
 	let selectedId = $state<string | null>(null);
 	let focusNote = $state(false);
 	let innerWidth = $state(1280);
+	let innerHeight = $state(800);
 
 	const selIndex = $derived(selectedId ? filtered.findIndex((i) => i.id === selectedId) : -1);
 	const selected = $derived(selIndex >= 0 ? filtered[selIndex] : null);
 	const panelOpen = $derived(!!selected && !!data.userId);
 	const rightInset = $derived(panelOpen && innerWidth > MOBILE ? PANEL_W : 0);
+	/** Phone: screen px at the bottom covered by the panel sheet (75dvh, or nearly all when tall). */
+	const bottomInset = $derived(panelOpen && innerWidth <= MOBILE ? Math.round(innerHeight * (sheetTall ? 1 : 0.75)) : 0);
 
 	let board = $state<ReturnType<typeof Board>>();
 	let panel = $state<ReturnType<typeof InspirationPanel>>();
+	/** Phone: the panel sheet at (nearly) full height. */
+	let sheetTall = $state(false);
 
 	function select(id: string | null, opts: { focus?: boolean } = {}) {
 		selectedId = id;
@@ -757,7 +762,7 @@
 	<title>{projectName} · Moodboard</title>
 </svelte:head>
 
-<svelte:window bind:innerWidth onkeydown={onKey} onpaste={onPaste} />
+<svelte:window bind:innerWidth bind:innerHeight onkeydown={onKey} onpaste={onPaste} />
 
 <div class="page">
 	<BoardHeader
@@ -810,6 +815,7 @@
 				seed={data.positions}
 				canSave={!!data.userId}
 				{rightInset}
+				{bottomInset}
 				{uploading}
 				onselect={(id) => (uploading.has(id) ? toast(t('map.stillUploading')) : select(id))}
 				onexpand={(id) => (uploading.has(id) ? toast(t('map.stillUploading')) : openView(id))}
@@ -875,7 +881,14 @@
 		{/if}
 
 		{#if panelOpen && selected && data.userId}
-			<div class="panelwrap">
+			<div class="panelwrap" class:tall={sheetTall}>
+				<button
+					type="button"
+					class="grab"
+					aria-expanded={sheetTall}
+					aria-label={sheetTall ? t('map.sheetShrink') : t('map.sheetGrow')}
+					onclick={() => (sheetTall = !sheetTall)}
+				><span></span></button>
 				<InspirationPanel
 					bind:this={panel}
 					pb={data.pb}
@@ -1079,9 +1092,44 @@
 		top: -10px;
 	}
 
+	.grab {
+		display: none;
+	}
 	@media (max-width: 640px) {
 		.tagrow {
 			display: none;
+		}
+		/* The sheet's handle: a tap makes it (nearly) full height and back. */
+		.grab {
+			display: grid;
+			place-items: center;
+			width: 100%;
+			height: 22px;
+			padding: 0;
+			border: 0;
+			background: var(--surface);
+			border-radius: var(--r-panel) var(--r-panel) 0 0;
+			cursor: pointer;
+			flex: none;
+		}
+		.grab span {
+			width: 40px;
+			height: 4px;
+			border-radius: 999px;
+			background: var(--line-strong);
+		}
+		.panelwrap.tall {
+			height: calc(100dvh - 12px);
+		}
+		.panelwrap {
+			display: flex;
+			flex-direction: column;
+			overflow: hidden;
+		}
+		.panelwrap > :global(.panel) {
+			flex: 1;
+			min-height: 0;
+			height: auto;
 		}
 		.panelwrap {
 			position: fixed;

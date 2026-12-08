@@ -133,6 +133,8 @@ export const el = {
 	'map.pressPaste': 'Πάτα {mod}V για επικόλληση',
 	'map.stillUploading': 'Η εικόνα ανεβαίνει ακόμα…',
 	'map.laidOut': 'Νέα διάταξη: οι θέσεις που είχες ορίσει χάθηκαν',
+	'map.sheetGrow': 'Άπλωσε το πάνελ',
+	'map.sheetShrink': 'Μάζεψε το πάνελ',
 	'map.undo': 'Αναίρεση',
 	'map.tagNotSaved': 'Το tag δεν αποθηκεύτηκε',
 	'map.undoFailed': 'Η αναίρεση απέτυχε',
@@ -310,7 +312,7 @@ export const el = {
 	'regions.ratingGroup': 'Βαθμός περιοχής {n}',
 	'regions.rating': 'Βαθμός {n} από 5',
 	'regions.unrated': 'χωρίς βαθμό',
-	'regions.empty': 'Σύρε πάνω στην εικόνα για να σημειώσεις μια λεπτομέρεια.',
+	'regions.empty': 'Διάλεξε «Πλαίσιο» ή «Ελεύθερο» και σύρε πάνω στην εικόνα για να σημειώσεις μια λεπτομέρεια.',
 
 	'editor.tool': 'Εργαλείο σήμανσης',
 	'editor.box': 'Πλαίσιο',
