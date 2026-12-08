@@ -5,10 +5,7 @@
 	import { onMount, tick } from 'svelte';
 	import type { Inspiration, Level } from '#lib/types.js';
 	import { levelLabel, levelStore } from '#lib/levels.svelte.js';
-	import LevelManager from '#lib/components/LevelManager.svelte';
-	import LanguageSwitch from '#lib/components/LanguageSwitch.svelte';
-	import AiSwitch from '#lib/components/AiSwitch.svelte';
-	import EmbedSwitch from '#lib/components/EmbedSwitch.svelte';
+	import AppNav from '#lib/components/AppNav.svelte';
 	import ProjectSummary from '#lib/components/ProjectSummary.svelte';
 	import { searchByMeaning, SmartSearchError } from '#lib/semantic.js';
 	import { needSmart, smart } from '#lib/smart.svelte.js';
@@ -66,8 +63,6 @@
 	let newProject = $state('');
 	let creating = $state(false);
 	let projectError = $state('');
-	let loggingOut = $state(false);
-	let managingLevels = $state(false);
 	let lastProjectId = $state<string | null>(null);
 	/** Client clock; 0 until mounted, so relative times never mismatch on hydration. */
 	let now = $state(0);
@@ -79,6 +74,10 @@
 		const p = currentUrl.searchParams.get('project');
 		return p && p !== 'all' ? p : 'all';
 	});
+	/** The library has two views: the projects, and every image (?v=images). */
+	const view = $derived<'projects' | 'images'>(
+		selected === 'all' && currentUrl.searchParams.get('v') === 'images' ? 'images' : 'projects'
+	);
 
 	interface Card {
 		/** Project id, or `none` for the orphans. */
@@ -543,11 +542,6 @@
 		createInput.scrollIntoView({ block: 'center' });
 	}
 
-	async function logout() {
-		loggingOut = true;
-		data.pb.authStore.clear();
-		await goto('/login');
-	}
 </script>
 
 <svelte:head>
@@ -556,7 +550,7 @@
 
 <svelte:window
 	onkeydown={(e) => {
-		if (e.key !== 'Escape' || !selecting || managingLevels || e.defaultPrevented) return;
+		if (e.key !== 'Escape' || !selecting || e.defaultPrevented) return;
 		// First Esc leaves a text field (it may only close its suggestions), the next one leaves select mode.
 		const el = e.target;
 		if (el instanceof HTMLElement && el.matches('input, select, textarea')) el.blur();
@@ -564,24 +558,14 @@
 	}}
 />
 
-<header class="appbar">
-	<a class="brand" href="/">
-		<h1>Moodboard</h1>
-		<span class="who">{data.user?.email ?? ''}</span>
-	</a>
-	<div class="actions">
-		<a class="btn" href={selected === 'all' ? '/map' : `/map?project=${encodeURIComponent(selected)}`}>{t('common.map')}</a>
-		<a class="btn" href="/sources">{t('common.sources')}</a>
-		<button class="btn" type="button" onclick={() => (managingLevels = true)}>{t('common.levels')}</button>
-		<a class="btn primary new-image" href="/new">{t('common.newImagePlus')}</a>
-		<AiSwitch />
-		<EmbedSwitch pb={data.pb} />
-		<LanguageSwitch />
-		<button class="btn" type="button" disabled={loggingOut} onclick={logout}>
-			{loggingOut ? '…' : t('common.logout')}
-		</button>
-	</div>
-</header>
+<AppNav
+	pb={data.pb}
+	current={view}
+	mapHref={selected === 'all' ? '/map' : `/map?project=${encodeURIComponent(selected)}`}
+	onlevelsclosed={() => {
+		if (level && !levelLabel(level)) level = '';
+	}}
+/>
 
 <div class="page" class:selecting bind:this={pageEl}>
 	{#if data.error}
@@ -589,6 +573,7 @@
 	{/if}
 
 	{#if selected === 'all'}
+		{#if view === 'projects'}
 		<section class="projects">
 			<div class="sec-head">
 				<h2>Projects</h2>
@@ -667,6 +652,7 @@
 				</details>
 			{/if}
 		</section>
+		{/if}
 	{:else}
 		<section class="images">
 			<a class="back" href="/">{t('home.allProjects')}</a>
@@ -698,7 +684,7 @@
 		</section>
 	{/if}
 
-	{#if selected === 'all'}
+	{#if selected === 'all' && view === 'images'}
 		<section class="images">
 			<div class="sec-head">
 				<h2>{t('home.allImages')}</h2>
@@ -1051,51 +1037,9 @@
 	/>
 {/if}
 
-{#if managingLevels && data.user}
-	<LevelManager pb={data.pb} userId={data.user.id} onclose={() => {
-			managingLevels = false;
-			if (level && !levelLabel(level)) level = '';
-		}} />
-{/if}
+
 
 <style>
-	.appbar {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		flex-wrap: wrap;
-		gap: 12px;
-		min-height: 56px;
-		padding: 10px 20px;
-		border-bottom: 1px solid var(--line);
-		background: var(--surface);
-	}
-	.brand {
-		display: flex;
-		align-items: baseline;
-		gap: 12px;
-		min-width: 0;
-		text-decoration: none;
-	}
-	h1 {
-		font-family: var(--font-serif);
-		font-size: 1.15rem;
-		font-weight: 600;
-		margin: 0;
-		letter-spacing: -0.01em;
-	}
-	.who {
-		color: var(--muted);
-		font-size: 0.8rem;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-		max-width: 34vw;
-	}
-	.actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-	.actions .btn { font-size: 0.85rem; }
-	.actions .btn:disabled { opacity: 0.6; cursor: default; }
-
 	.page { max-width: 1280px; margin: 0 auto; padding: 24px 16px 72px; }
 	.sec-head {
 		display: flex;
@@ -1149,7 +1093,7 @@
 		pointer-events: none;
 		font-size: 11px;
 		font-weight: 700;
-		letter-spacing: 0.07em;
+		letter-spacing: 0.01em;
 		color: var(--accent);
 		background: var(--surface);
 		border: 1px solid var(--line);
@@ -1184,7 +1128,10 @@
 	}
 	.collage .cell { width: 100%; height: 100%; min-width: 0; min-height: 0; overflow: hidden; display: block; }
 	.ph-missing { display: block; width: 100%; height: 100%; min-height: 0; background: var(--surface); }
-	.pcard.resume .collage { height: 260px; }
+	/* «Continue here»: one compact row (pictures, then name and the way in), not a full-width hero. */
+	.pcard.resume { display: grid; grid-template-columns: minmax(0, 420px) minmax(0, 1fr); align-items: center; }
+	.pcard.resume .collage { height: 150px; }
+	.pcard.resume .pmeta { padding: 14px 18px; }
 	/* The resume card is wide: three equal tiles, so no small source image is stretched into a blur. */
 	.pcard.resume .collage[data-count='3'] {
 		grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1226,7 +1173,7 @@
 	.sub:hover { color: var(--accent); }
 	.cta { position: relative; z-index: 2; align-self: flex-start; font-size: 0.85rem; }
 
-	.pcard.new { border-style: dashed; background: none; }
+	.pcard.new { border-style: dashed; background: none; align-self: start; }
 	.pcard.new form { display: flex; flex-direction: column; gap: 10px; padding: 18px 16px; }
 	.np-label {
 		font-family: var(--font-serif);
@@ -1350,7 +1297,9 @@
 		opacity: 0.92;
 	}
 	.dots:hover { border-color: var(--muted); }
-	.pcard.resume .pmenu { left: auto; }
+	/* Row layout: the ⋯ sits at the far right, centred, clear of «Open map». */
+	.pcard.resume .pmenu { left: auto; top: 50%; transform: translateY(-50%); }
+	.pcard.resume .pmeta { padding-right: 56px; }
 	.scrim { position: fixed; inset: 0; z-index: 4; }
 	.mpop {
 		position: absolute;
@@ -1403,14 +1352,13 @@
 	.fab { display: none; }
 
 	@media (max-width: 560px) {
-		.appbar { padding: 10px 12px; }
-		.who { display: none; }
-		.actions { gap: 6px; margin-left: auto; }
-		.new-image { display: none; }
 		.page { padding: 16px 12px 96px; }
 		.pgrid { grid-template-columns: 1fr; }
 		.pcard .collage { height: 130px; }
-		.pcard.resume .collage { height: 170px; }
+		.pcard.resume { grid-template-columns: 1fr; }
+		.pcard.resume .pmenu { top: 8px; transform: none; }
+		.pcard.resume .pmeta { padding-right: 12px; }
+		.pcard.resume .collage { height: 140px; }
 		.pmeta { padding: 10px 12px 12px; }
 		.fab {
 			display: grid;

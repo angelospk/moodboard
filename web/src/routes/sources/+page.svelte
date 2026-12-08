@@ -1,4 +1,5 @@
 <script lang="ts">
+	import AppNav from '#lib/components/AppNav.svelte';
 	import { LOCALE_TAGS, getLocale, t, tn } from '#lib/i18n.js';
 	// «Πηγές»: every website images were saved from, with its images, pages and projects.
 	import { SvelteSet } from 'svelte/reactivity';
@@ -116,17 +117,7 @@
 	{/if}
 {/snippet}
 
-<header class="appbar">
-	<nav class="crumb" aria-label={t('common.breadcrumb')}>
-		<a class="home" href="/">Moodboard</a>
-		<span aria-hidden="true">›</span>
-		<h1>{t('common.sources')}</h1>
-	</nav>
-	<div class="actions">
-		<a class="btn" href="/map">{t('common.map')}</a>
-		<a class="btn" href="/">Projects</a>
-	</div>
-</header>
+<AppNav pb={data.pb} current="sources" />
 
 <main class="page">
 	{#if data.error}
@@ -255,46 +246,6 @@
 </main>
 
 <style>
-	.appbar {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 12px;
-		min-height: 56px;
-		padding: 10px 20px;
-		border-bottom: 1px solid var(--line);
-		background: var(--surface);
-	}
-	.crumb {
-		display: flex;
-		align-items: baseline;
-		gap: 10px;
-		min-width: 0;
-		color: var(--faint);
-	}
-	.crumb .home {
-		color: var(--muted);
-		text-decoration: none;
-		font-size: 14px;
-	}
-	.crumb .home:hover {
-		color: var(--text);
-	}
-	h1 {
-		margin: 0;
-		font-size: 1.15rem;
-		font-weight: 600;
-		color: var(--text);
-		letter-spacing: -0.01em;
-	}
-	.actions {
-		display: flex;
-		gap: 8px;
-	}
-	.actions .btn {
-		font-size: 0.85rem;
-	}
-
 	.page {
 		max-width: 1080px;
 		margin: 0 auto;
@@ -596,9 +547,6 @@
 	}
 
 	@media (max-width: 640px) {
-		.appbar {
-			padding: 10px 12px;
-		}
 		.page {
 			padding: 16px 12px 64px;
 		}
