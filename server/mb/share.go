@@ -82,11 +82,14 @@ func handlePublicBoard(e *core.RequestEvent) error {
 		}
 		// The served file is already the crop (see crop_share.go): no crop for the client to apply,
 		// and regions in fractions of the crop.
+		// A cropped image shows no source: the source page has the whole original, with what was cut out.
 		if c := cropOf(r); c != nil {
 			item["crop"] = nil
 			if !hideRegions {
 				item["regions"] = regionsInCrop(r.Get("regions"), c)
 			}
+		} else if showSources {
+			item["source_url"], item["source_title"] = r.GetString("source_url"), r.GetString("source_title")
 		}
 		if !hideTags {
 			tags := stringList(r.Get("tags"))
@@ -94,10 +97,6 @@ func handlePublicBoard(e *core.RequestEvent) error {
 			for _, t := range tags {
 				nodes["t:"+t] = true
 			}
-		}
-		// A cropped image shows no source: the source page has the whole original, with what was cut out.
-		if showSources && cropOf(r) == nil {
-			item["source_url"], item["source_title"] = r.GetString("source_url"), r.GetString("source_title")
 		}
 		items = append(items, item)
 	}

@@ -158,7 +158,18 @@ func TestPublicBoardSourceHiddenOnCrop(t *testing.T) {
 		}
 	}
 	crop(map[string]float64{"x": 0, "y": 0, "w": 0.5, "h": 1})
-	mustLack(t, f.view(t, 200), "https://site.example/a", "Σελίδα Α")
+	out := f.view(t, 200)
+	mustLack(t, out, "https://site.example/a", "Σελίδα Α")
+	var board struct{ Inspirations []map[string]any }
+	_ = json.Unmarshal([]byte(out), &board)
+	if len(board.Inspirations) != 1 || board.Inspirations[0]["id"] != f.insA {
+		t.Fatalf("cropped card missing: %s", out)
+	}
+	for _, k := range []string{"source_url", "source_title"} {
+		if _, ok := board.Inspirations[0][k]; ok {
+			t.Fatalf("cropped card has %s: %s", k, out)
+		}
+	}
 	crop(nil)
 	mustHave(t, f.view(t, 200), "https://site.example/a", "Σελίδα Α")
 }

@@ -9,6 +9,7 @@ describe('isGifUrl', () => {
 		expect(isGifUrl('https://h.example/x/image.png?name=a.gif')).toBe(false);
 		expect(isGifUrl(null)).toBe(false);
 		expect(isGifUrl('not a url')).toBe(false);
+		expect(isGifUrl('image_ab.gif')).toBe(true); // a stored file name (image_path)
 	});
 });
 

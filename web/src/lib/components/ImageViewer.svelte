@@ -11,6 +11,8 @@
 	import { clampPan, DBLCLICK_ZOOM, loupeView, MAX_ZOOM, panBy, pinchView, pixelCap, RESET, wheelFactor, zoomAt, zoomTo, type View } from '#lib/zoom.js';
 	import { Prefetcher } from '#lib/prefetch.js';
 	interface Props {
+		/** The stored file is a GIF (a fresh upload shows a blob: URL, so the page tells). */
+		gif?: boolean;
 		src: string | null;
 		alt?: string;
 		/** Page the image came from (shown as a link). */
@@ -38,7 +40,7 @@
 		 *  quietly once this image has loaded. */
 		neighbors?: string[];
 	}
-	let { src, alt = '', sourceUrl = null, crop, regions = [], oncrop, onedit, onclose, onprev, onnext, tags = [], tag = null, position, ontag, neighbors = [] }: Props = $props();
+	let { src, gif = false, alt = '', sourceUrl = null, crop, regions = [], oncrop, onedit, onclose, onprev, onnext, tags = [], tag = null, position, ontag, neighbors = [] }: Props = $props();
 	const showTags = $derived(!!ontag && tags.length > 0);
 
 	// The image fades in when it has loaded. Until then the 480 px thumbnail (already in the browser from
@@ -560,7 +562,7 @@
 	{/if}
 	<footer>
 		{#if editing}
-			<p class="hint">{t('viewer.cropHint')}{#if isGifUrl(src)}{' '}{t('viewer.cropGifHint')}{/if}</p>
+			<p class="hint">{t('viewer.cropHint')}{#if gif || isGifUrl(src)}{' '}{t('viewer.cropGifHint')}{/if}</p>
 			<div class="actions">
 				<button type="button" class="tool" onclick={() => ((box = { x: 0, y: 0, w: 1, h: 1 }), save())}>{t('viewer.noCrop')}</button>
 				<button type="button" class="tool" onclick={() => (editing = false)}>{t('common.cancel')}</button>

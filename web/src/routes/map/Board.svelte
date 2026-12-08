@@ -20,7 +20,6 @@
 	// pan / zoom / pinch, card drag (into another zone re-tags it), file drop and saved positions.
 	// The simulation writes positions straight to the DOM on each tick; Svelte only renders the lists.
 	import { onMount, tick, untrack } from 'svelte';
-	import { SvelteSet } from 'svelte/reactivity';
 	import { forceSimulation, type Simulation } from 'd3-force';
 	import type PocketBase from 'pocketbase';
 	import type { Inspiration } from '#lib/types.js';
@@ -154,14 +153,12 @@
 		return () => clearTimeout(sharpTimer);
 	});
 
-	/** Card images (by their first URL) whose full file failed too: the card shows «no image». */
-	const broken = new SvelteSet<string>();
-
 	/** The stored thumbnail is not there yet (a card just uploaded): show the full image instead.
-	 *  When the full image fails as well, the file is gone: show the placeholder, not a broken icon. */
-	function thumbMissing(el: HTMLImageElement, url: string, full: string | null) {
+	 *  When the full image fails as well, this <img> shows «no image» instead of a broken icon (CSS).
+	 *  The mark lives on the element: a card that mounts again tries the network again. */
+	function thumbMissing(el: HTMLImageElement, full: string | null) {
 		if (full && el.src !== full) el.src = full;
-		else broken.add(url);
+		else el.dataset.broken = '1';
 	}
 
 	function hiReady(el: HTMLImageElement) {
@@ -1137,8 +1134,9 @@
 						style:--cw={item.crop?.w}
 						style:--ch={item.crop?.h}
 					>
-						{#if url && !broken.has(url)}
-							<img src={url} alt="" loading="lazy" decoding="async" draggable="false" onerror={(e) => thumbMissing(e.currentTarget as HTMLImageElement, url, urlOf(item))} {@attach imgReady} />
+						{#if url}
+							{#key url}<img src={url} alt="" loading="lazy" decoding="async" draggable="false" onerror={(e) => thumbMissing(e.currentTarget as HTMLImageElement, urlOf(item))} {@attach imgReady} />
+							<span class="missing gone">{t('common.noImage')}</span>{/key}
 							{#if sharp && url !== urlOf(item)}
 								<img class="hi" src={urlOf(item)} alt="" loading="lazy" decoding="async" draggable="false" {@attach hiReady} />
 							{/if}
@@ -1424,6 +1422,17 @@
 		left: calc(-100% * var(--cx) / var(--cw));
 		top: calc(-100% * var(--cy) / var(--ch));
 		aspect-ratio: auto;
+	}
+	/* Shown only after the card's image failed for good (see thumbMissing). */
+	.missing.gone,
+	img:global([data-broken]) {
+		display: none;
+	}
+	img:global([data-broken]) ~ :global(.hi) {
+		display: none;
+	}
+	img:global([data-broken]) ~ .missing.gone {
+		display: block;
 	}
 	.missing {
 		display: block;

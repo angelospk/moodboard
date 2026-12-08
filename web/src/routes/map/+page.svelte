@@ -2,6 +2,7 @@
 	import { sourceProjectNames } from '#lib/sourceProjects.js';
 	import { reloadData } from '#lib/reload.js';
 	import { forceNextLoad } from '#lib/datacache.js';
+	import { isGifUrl } from '#lib/crop.js';
 	import { t } from '#lib/i18n.js';
 	// Project board: header, tag row, canvas with tag zones, dock, inspiration panel.
 	// Board.svelte owns the canvas (simulation, pan/zoom, drag, drop, saved positions); this page owns
@@ -894,6 +895,7 @@
 		{#if viewItem}
 			<ImageViewer
 				src={urlOf(viewItem)}
+				gif={isGifUrl(viewItem.image_path)}
 				alt={viewItem.note || t('item.alt')}
 				sourceUrl={viewItem.source_url}
 				crop={viewItem.crop}

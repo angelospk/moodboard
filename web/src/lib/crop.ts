@@ -33,13 +33,15 @@ export function placementStyle(crop: Crop | null | undefined): string {
 	return `left:${p.left}%;top:${p.top}%;width:${p.width}%;height:${p.height}%`;
 }
 
-/** Is this stored image a GIF (by the file name in the URL path)? A public board serves a cropped GIF
- *  as a still image (its first frame), so the crop tool says so. */
+/** Is this stored image a GIF (by its file name, bare or in a URL path)? A public board serves a
+ *  cropped GIF as a still image (its first frame), so the crop tool says so. */
 export function isGifUrl(src: string | null | undefined): boolean {
 	if (!src) return false;
+	let path = src;
 	try {
-		return /\.gif$/i.test(new URL(src).pathname);
+		path = new URL(src).pathname;
 	} catch {
-		return false;
+		/* a bare file name */
 	}
+	return /\.gif$/i.test(path);
 }
