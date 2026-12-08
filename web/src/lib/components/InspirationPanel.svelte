@@ -211,6 +211,16 @@
 		el.style.height = `${el.scrollHeight + 2}px`;
 	}
 
+	/** The panel's heading names the image: its note's first line, else its source site. */
+	const heading = $derived(note.trim().split('\n')[0] || sourceHost(item.source_url) || t('panel.image'));
+	function sourceHost(u: string | null | undefined) {
+		try {
+			return u ? new URL(u).hostname.replace(/^www\./, '') : '';
+		} catch {
+			return '';
+		}
+	}
+
 	const safeSource = $derived(item.source_url && /^https?:\/\//i.test(item.source_url) ? item.source_url : null);
 	const sourceLabel = $derived.by(() => {
 		if (item.source_title) return item.source_title;
@@ -228,7 +238,7 @@
 <section class="panel" aria-label={t('panel.aria')}>
 	<header>
 		<div class="title">
-			<span class="lvl">{levelLabel(level) || t('panel.image')}</span>
+			<span class="lvl" title={heading}>{heading}</span>
 			<span class={['status', status]} aria-live="polite">
 				{#if status === 'saving' || status === 'pending'}
 					{t('common.saving')}
@@ -277,7 +287,10 @@
 			/>
 		</div>
 
-		<SimilarImages {pb} id={item.id} {onpick} />
+		<div class="field">
+			<span class="lbl">{t('item.regions')}{regions.length ? ` · ${regions.length}` : ''}</span>
+			<RegionList bind:regions={() => regions, (v) => ((regions = v), change('regions', v))} bind:active />
+		</div>
 
 		<label class="field">
 			<span class="lbl">{t('panel.noteLabel')}</span>
@@ -341,10 +354,7 @@
 			}}
 		/>
 
-		<div class="field">
-			<span class="lbl">{t('item.regions')}{regions.length ? ` · ${regions.length}` : ''}</span>
-			<RegionList bind:regions={() => regions, (v) => ((regions = v), change('regions', v))} bind:active />
-		</div>
+		<SimilarImages {pb} id={item.id} {onpick} />
 
 		<SourceProjectField
 			value={sourceProject}
@@ -435,6 +445,9 @@
 		font-weight: 600;
 		color: var(--text);
 		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		min-width: 0;
 	}
 	.status {
 		display: inline-flex;
