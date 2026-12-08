@@ -178,7 +178,7 @@ export const el = {
 	'share.optNotes': 'Σημειώσεις εικόνων',
 	'share.optRegions': 'Σημειώσεις περιοχών',
 	'share.optTags': 'Tags και επίπεδο',
-	'share.optSources': 'Πηγές',
+	'share.optSources': 'Πηγές (όχι σε εικόνες με περικοπή)',
 	'share.copied': 'Ο σύνδεσμος αντιγράφηκε ✓',
 	'share.copyManual': 'Αντέγραψε τον σύνδεσμο από το πεδίο.',
 
@@ -284,6 +284,7 @@ export const el = {
 	'viewer.next': 'Επόμενη',
 	'viewer.unavailable': 'Η εικόνα δεν είναι διαθέσιμη.',
 	'viewer.cropHint': 'Σύρε τις λαβές ή ζωγράφισε νέο πλαίσιο. Παντού θα φαίνεται μόνο αυτό το κομμάτι.',
+	'viewer.cropGifHint': 'Σε δημόσιο board, ένα κομμένο GIF φαίνεται ακίνητο (το πρώτο καρέ).',
 	'viewer.zoom': 'Ζουμ',
 	'viewer.zoomIn': 'Μεγέθυνση',
 	'viewer.zoomOut': 'Σμίκρυνση',

@@ -4,7 +4,7 @@
 	// (fractions of the image); the file stays whole. The viewer, like every other view, shows only the
 	// crop; the crop tool alone shows the whole image.
 	import type { Crop, Region } from '#lib/types.js';
-	import { cropAspect, placementStyle, validCrop } from '#lib/crop.js';
+	import { cropAspect, isGifUrl, placementStyle, validCrop } from '#lib/crop.js';
 	import { svgPoints } from '#lib/shape.js';
 	import { hiResUrl, renewedUrl, thumbUrl } from '#lib/inspirations.js';
 	import { pb } from '#lib/pb.js';
@@ -560,7 +560,7 @@
 	{/if}
 	<footer>
 		{#if editing}
-			<p class="hint">{t('viewer.cropHint')}</p>
+			<p class="hint">{t('viewer.cropHint')}{#if isGifUrl(src)}{' '}{t('viewer.cropGifHint')}{/if}</p>
 			<div class="actions">
 				<button type="button" class="tool" onclick={() => ((box = { x: 0, y: 0, w: 1, h: 1 }), save())}>{t('viewer.noCrop')}</button>
 				<button type="button" class="tool" onclick={() => (editing = false)}>{t('common.cancel')}</button>

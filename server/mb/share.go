@@ -95,7 +95,8 @@ func handlePublicBoard(e *core.RequestEvent) error {
 				nodes["t:"+t] = true
 			}
 		}
-		if showSources {
+		// A cropped image shows no source: the source page has the whole original, with what was cut out.
+		if showSources && cropOf(r) == nil {
 			item["source_url"], item["source_title"] = r.GetString("source_url"), r.GetString("source_title")
 		}
 		items = append(items, item)

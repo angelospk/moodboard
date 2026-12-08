@@ -179,7 +179,7 @@ export const en: Record<keyof typeof el, string> = {
 	'share.optNotes': 'Image notes',
 	'share.optRegions': 'Region notes',
 	'share.optTags': 'Tags and level',
-	'share.optSources': 'Sources',
+	'share.optSources': 'Sources (not on cropped images)',
 	'share.copied': 'Link copied ✓',
 	'share.copyManual': 'Copy the link from the field.',
 
@@ -285,6 +285,7 @@ export const en: Record<keyof typeof el, string> = {
 	'viewer.next': 'Next',
 	'viewer.unavailable': 'The image is not available.',
 	'viewer.cropHint': 'Drag the handles or draw a new frame. Every view will show only this part.',
+	'viewer.cropGifHint': 'On a public board, a cropped GIF shows as a still image (its first frame).',
 	'viewer.zoom': 'Zoom',
 	'viewer.zoomIn': 'Zoom in',
 	'viewer.zoomOut': 'Zoom out',

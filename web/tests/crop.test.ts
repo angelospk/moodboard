@@ -1,5 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { cropAspect, imgPlacement, FULL } from '../src/lib/crop.js';
+import { cropAspect, imgPlacement, isGifUrl, FULL } from '../src/lib/crop.js';
+
+describe('isGifUrl', () => {
+	it('tells a GIF file by its path, not by the query', () => {
+		expect(isGifUrl('https://h.example/api/files/c/r/image_ab.gif?token=x')).toBe(true);
+		expect(isGifUrl('https://h.example/mbinspirations/r/image_ab.GIF')).toBe(true);
+		expect(isGifUrl('https://h.example/mbinspirations/r/image_ab.webp?w=2048')).toBe(false);
+		expect(isGifUrl('https://h.example/x/image.png?name=a.gif')).toBe(false);
+		expect(isGifUrl(null)).toBe(false);
+		expect(isGifUrl('not a url')).toBe(false);
+	});
+});
 
 describe('cropAspect', () => {
 	it('is the image aspect ratio without a crop', () => {

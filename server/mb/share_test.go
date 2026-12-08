@@ -145,6 +145,24 @@ func TestPublicBoardOptions(t *testing.T) {
 	}
 }
 
+// A cropped image never links its source: the source page shows the whole original, with the part
+// the owner cut out. An uncropped image keeps its link; removing the crop brings it back.
+func TestPublicBoardSourceHiddenOnCrop(t *testing.T) {
+	f := newShareFixture(t)
+	f.set(t, map[string]any{"public": true, "share_show_sources": true})
+	mustHave(t, f.view(t, 200), "https://site.example/a", "Σελίδα Α")
+	crop := func(c any) {
+		t.Helper()
+		if code, out := f.e.json("PATCH", "/api/collections/inspirations/records/"+f.insA, f.aTok, map[string]any{"crop": c}); code != 200 {
+			t.Fatalf("crop: %d %s", code, out)
+		}
+	}
+	crop(map[string]float64{"x": 0, "y": 0, "w": 0.5, "h": 1})
+	mustLack(t, f.view(t, 200), "https://site.example/a", "Σελίδα Α")
+	crop(nil)
+	mustHave(t, f.view(t, 200), "https://site.example/a", "Σελίδα Α")
+}
+
 func TestPublicBoardOwnershipAndNoWrite(t *testing.T) {
 	f := newShareFixture(t)
 	e := f.e

@@ -20,6 +20,7 @@
 	// pan / zoom / pinch, card drag (into another zone re-tags it), file drop and saved positions.
 	// The simulation writes positions straight to the DOM on each tick; Svelte only renders the lists.
 	import { onMount, tick, untrack } from 'svelte';
+	import { SvelteSet } from 'svelte/reactivity';
 	import { forceSimulation, type Simulation } from 'd3-force';
 	import type PocketBase from 'pocketbase';
 	import type { Inspiration } from '#lib/types.js';
@@ -153,9 +154,14 @@
 		return () => clearTimeout(sharpTimer);
 	});
 
-	/** The stored thumbnail is not there yet (a card just uploaded): show the full image instead. */
-	function thumbMissing(el: HTMLImageElement, full: string | null) {
+	/** Card images (by their first URL) whose full file failed too: the card shows «no image». */
+	const broken = new SvelteSet<string>();
+
+	/** The stored thumbnail is not there yet (a card just uploaded): show the full image instead.
+	 *  When the full image fails as well, the file is gone: show the placeholder, not a broken icon. */
+	function thumbMissing(el: HTMLImageElement, url: string, full: string | null) {
 		if (full && el.src !== full) el.src = full;
+		else broken.add(url);
 	}
 
 	function hiReady(el: HTMLImageElement) {
@@ -1131,8 +1137,8 @@
 						style:--cw={item.crop?.w}
 						style:--ch={item.crop?.h}
 					>
-						{#if url}
-							<img src={url} alt="" loading="lazy" decoding="async" draggable="false" onerror={(e) => thumbMissing(e.currentTarget as HTMLImageElement, urlOf(item))} {@attach imgReady} />
+						{#if url && !broken.has(url)}
+							<img src={url} alt="" loading="lazy" decoding="async" draggable="false" onerror={(e) => thumbMissing(e.currentTarget as HTMLImageElement, url, urlOf(item))} {@attach imgReady} />
 							{#if sharp && url !== urlOf(item)}
 								<img class="hi" src={urlOf(item)} alt="" loading="lazy" decoding="async" draggable="false" {@attach hiReady} />
 							{/if}
