@@ -178,10 +178,8 @@
 			</p>
 		</div>
 	{:else if !grouped.sources.length}
-		<div class="empty">
-			<p>{t('sources.noMatch')}</p>
-			<button type="button" class="btn ghost" onclick={clear}>{t('sources.clear')}</button>
-		</div>
+		<!-- The count line above already offers «Clear». -->
+		<div class="empty"><p>{t('sources.noMatch')}</p></div>
 	{/if}
 
 	<datalist id="source-project-names">

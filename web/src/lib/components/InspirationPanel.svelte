@@ -126,9 +126,12 @@
 	/** Close only once the edits are stored; on failure stay open with the error and «Ξανά». */
 	export async function close() {
 		if (busy) return;
+		const target = id;
 		busy = 'leave';
 		const ok = await saver.flush();
 		busy = '';
+		// Another image was picked while the edits were being stored: that one stays open.
+		if (id !== target) return;
 		if (ok || confirm(t('panel.leaveConfirm'))) onclose();
 	}
 

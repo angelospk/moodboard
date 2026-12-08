@@ -225,15 +225,18 @@
 			gap: 10px;
 			padding: 0 12px;
 		}
-		.add {
-			display: none;
-		}
 		/* The Projects tab is the way home on a phone. */
 		.brand {
 			display: none;
 		}
 		.tabs a {
 			padding: 0 7px;
+		}
+	}
+	/* Same width as the home page's round + button, which takes over the action there. */
+	@media (max-width: 560px) {
+		.add {
+			display: none;
 		}
 	}
 	@media (prefers-reduced-motion: reduce) {

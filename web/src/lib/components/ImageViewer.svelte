@@ -311,7 +311,7 @@
 	function trapTab(e: KeyboardEvent) {
 		if (!root) return;
 		const items = [...root.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])')].filter(
-			(el) => el.offsetParent !== null || el === document.activeElement
+			(el) => el.getClientRects().length > 0 || el === document.activeElement
 		);
 		if (!items.length) return;
 		const first = items[0];
@@ -556,6 +556,7 @@
 						<img class="main" {src} {alt} draggable="false" class:ready onload={(e) => {
 							mainNatural = (e.currentTarget as HTMLImageElement).naturalWidth;
 							loadedSrc = src ?? '';
+							failedSrc = '';
 						}} onerror={() => ((loadedSrc = src ?? ''), (failedSrc = src ?? ''))} {@attach measure} />
 						{#if wantHi && hiSrc && hiSrc !== src && hiUrl}
 							<img

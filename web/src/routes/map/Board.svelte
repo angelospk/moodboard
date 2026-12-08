@@ -140,6 +140,11 @@
 	let reduced = false;
 	/** Hidden until the first layout is settled, so the board appears in place instead of drifting. */
 	let ready = $state(false);
+	/** Bumped when preloading has learnt new picture shapes: the cards not loaded yet (lazy, off screen)
+	 *  take their real shape at once instead of 4:3. */
+	let shapes = $state(0);
+	/** The known shape of a picture; `_version` (the `shapes` counter) makes the card read it again. */
+	const shapeOf = (id: string, _version: number) => aspectOf(id);
 	/** Until then, a measured size change settles the layout at once instead of animating it. */
 	let settleUntil = 0;
 	let loadRun = 0;
@@ -354,18 +359,23 @@
 			// board shows, so it appears in place instead of drifting as the pictures arrive.
 			void preloadShapes(list).then(async () => {
 				if (run !== loadRun) return;
-				for (const n of nodes) {
-					const bh = knownBaseH(n.item);
-					if (bh == null || n.baseH != null) continue;
-					n.baseH = bh;
-					n.h = bh;
+				try {
+					for (const n of nodes) {
+						const bh = knownBaseH(n.item);
+						if (bh == null || n.baseH != null) continue;
+						n.baseH = bh;
+						n.h = bh;
+					}
+					shapes++;
+					await tick();
+					settleNow(nodes.length > 600 ? 60 : 200);
+					fit(false);
+					fitPending = false;
+					settleUntil = performance.now() + 1500;
+				} finally {
+					// Never leave the board hidden, even if settling failed.
+					if (run === loadRun) ready = true;
 				}
-				await tick();
-				settleNow(nodes.length > 600 ? 60 : 200);
-				fit(false);
-				fitPending = false;
-				settleUntil = performance.now() + 1500;
-				ready = true;
 			});
 		} else if (!settled) {
 			if (added) fitPending = true;
@@ -1106,18 +1116,21 @@
 		if (!canSave || !seededScope) return undo;
 		const sc = seededScope;
 		await serial(() => deletePosition(pb, sc, keys), t('board.layoutNotSaved'));
-		return undo;
+		// Another map opened while the layout was being stored: an Undo there would do nothing.
+		return seededScope === sc ? undo : undefined;
 	}
 
 	/** Undo of autoLayout: every card back where it was, hand-placed cards pinned (and saved) again. */
 	function undoLayout(before: { id: string; x?: number; y?: number; fx?: number | null; fy?: number | null }[], sc: string | null) {
 		if (sc !== seededScope) return; // another map is open now
 		for (const b of before) {
+			const n = byId.get(b.id);
+			// Leave a card deleted since (no position row for it again) or placed by hand after the layout.
+			if (!n || n.fx != null || n.fy != null) continue;
 			const pinned = b.fx != null && b.fy != null;
 			const p = { x: b.x, y: b.y, fx: pinned ? b.fx : null, fy: pinned ? b.fy : null };
 			mem.set(b.id, p);
-			const n = byId.get(b.id);
-			if (n) Object.assign(n, p);
+			Object.assign(n, p);
 			if (pinned) queueSave(b.id, b.fx as number, b.fy as number);
 		}
 		refreshAnchors();
@@ -1242,7 +1255,7 @@
 					<div
 						class="shot"
 						class:cropped={!!item.crop}
-						style:--ar={aspectOf(item.id)}
+						style:--ar={shapeOf(item.id, shapes)}
 						style:--cx={item.crop?.x}
 						style:--cy={item.crop?.y}
 						style:--cw={item.crop?.w}

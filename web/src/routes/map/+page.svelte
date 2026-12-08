@@ -319,8 +319,10 @@
 
 	/** Show every image at once where it was added, under its final id, and upload in the background
 	 *  (3 at a time). A failed upload takes its card away again, says why and offers to try again. */
-	async function addFiles(files: File[], spot: Spot) {
+	async function addFiles(files: File[], spot: Spot, retry?: { id: string; projectId: string | null; level: string | null }) {
 		const userId = data.userId;
+		// The first try was stored after all (a reload or the live feed brought it back): nothing to retry.
+		if (retry && items.some((i) => i.id === retry.id)) return;
 		if (!userId) {
 			toast({ text: t('map.signInToAdd'), tone: 'error' }, 5000);
 			return;
@@ -328,9 +330,11 @@
 		// A new image must be visible where it lands: clear what would hide or fade it.
 		search = '';
 		if (highlight && highlight !== spot.zone) highlight = null;
-		const projectId = newProjectId;
+		// A retry keeps the first try's id (a save the server stored but could not confirm is not made twice),
+		// project and level.
+		const projectId = retry ? retry.projectId : newProjectId;
 		const tags = spot.zone ? [spot.zone] : [];
-		const lvl = level || null;
+		const lvl = retry ? retry.level : level || null;
 		const cols = Math.ceil(Math.sqrt(files.length));
 		const queue: { id: string; file: File }[] = [];
 		const spots = new Map<string, { x: number; y: number }>();
@@ -343,7 +347,7 @@
 				toast({ text: name + errText(err, t('map.imageNotSaved')), tone: 'error' }, 8000);
 				return;
 			}
-			const id = newId();
+			const id = retry?.id ?? newId();
 			const x = spot.x + (i % cols) * (size + CARD_GAP);
 			const y = spot.y + Math.floor(i / cols) * (size * 0.9 + CARD_GAP);
 			localUrls = { ...localUrls, [id]: URL.createObjectURL(file) };
@@ -387,7 +391,7 @@
 					{
 						text: name + errText(err, t('map.imageNotSaved')),
 						tone: 'error',
-						action: { label: t('item.retry'), run: () => void addFiles([file], again) }
+						action: { label: t('item.retry'), run: () => void addFiles([file], again, { id, projectId, level: lvl }) }
 					},
 					15000
 				);
@@ -701,7 +705,8 @@
 		if (e.code === 'KeyN') pickFiles(null);
 		else if (e.code === 'KeyF') board?.fit();
 		else if (e.code === 'KeyL') void layoutAgain();
-		else if (e.code === 'Space' && selected && !uploading.has(selected.id)) openView(selected.id);
+		// Space on a focused control (a result arrow, Retry, Undo) presses that control, as everywhere else.
+		else if (e.code === 'Space' && selected && !uploading.has(selected.id) && !t?.closest('button:not(.node), a[href], select, summary')) openView(selected.id);
 		else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && selected && t?.getAttribute('type') !== 'range') {
 			step(e.key === 'ArrowLeft' ? -1 : 1);
 		} else return;
