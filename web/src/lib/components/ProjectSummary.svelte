@@ -1,3 +1,15 @@
+<script module lang="ts">
+	// PocketBase writes the whole row: description writes go one at a time (also across a remount of
+	// this component), so a Keep right after a blur save cannot bring back the old text, and a draft
+	// reads the text just saved.
+	let writes: Promise<unknown> = Promise.resolve();
+	function queued<T>(write: () => Promise<T>): Promise<T> {
+		const p = writes.then(write);
+		writes = p.catch(() => {});
+		return p;
+	}
+</script>
+
 <script lang="ts">
 	import { t } from '#lib/i18n.js';
 	import type PocketBase from 'pocketbase';
@@ -47,22 +59,13 @@
 	// The text of the last save request: a change back to the saved text while a save runs must still go out.
 	let sentText = untrack(() => description);
 
-	// PocketBase writes the whole row: writes to this project go one at a time, so a Keep right after
-	// a blur save cannot bring back the old text, and a draft reads the text just saved.
-	let writes: Promise<unknown> = Promise.resolve();
-	function queued<T>(write: () => Promise<T>): Promise<T> {
-		const p = writes.then(write);
-		writes = p.catch(() => {});
-		return p;
-	}
-
 	async function save(next: string) {
 		if (next === sentText) return;
 		sentText = next;
 		status = 'saving';
 		try {
-			const count = images;
-			await queued(() => setProjectDescription(pb, projectId, next, count));
+			const [client, id, count] = [pb, projectId, images]; // the project of this edit, not of a later one
+			await queued(() => setProjectDescription(client, id, next, count));
 			if (sentText !== next) return; // a newer save follows and sets the state
 			savedText = next;
 			keptAt = count;
@@ -80,8 +83,9 @@
 		drafting = true;
 		error = '';
 		try {
+			const [client, id] = [pb, projectId];
 			await writes;
-			const out = await draftSummary(pb, projectId);
+			const out = await draftSummary(client, id);
 			if (!out.enabled) {
 				error = t('summary.off');
 				return;
@@ -96,10 +100,11 @@
 	}
 
 	async function keep() {
-		const count = images;
+		const [client, id, count] = [pb, projectId, images];
 		keptAt = count;
 		try {
-			await queued(() => markDescribed(pb, projectId, count));
+			await queued(() => markDescribed(client, id, count));
+			onsaved(); // a write makes an earlier reload stale: load the rows again
 		} catch {
 			/* the offer only comes back on the next visit */
 		}
