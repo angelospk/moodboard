@@ -357,14 +357,18 @@
 			const run = ++loadRun;
 			// Learn the shapes of pictures not seen before, then settle the whole layout before the
 			// board shows, so it appears in place instead of drifting as the pictures arrive.
-			void preloadShapes(list).then(async () => {
+			void preloadShapes(list)
+				.catch(() => {})
+				.then(async () => {
 				if (run !== loadRun) return;
 				try {
 					for (const n of nodes) {
+						// The known shape wins over a measure taken while the picture was still a 4:3 box;
+						// the notes under it keep their measured height.
 						const bh = knownBaseH(n.item);
-						if (bh == null || n.baseH != null) continue;
+						if (bh == null) continue;
+						n.h = bh + (n.baseH != null ? Math.max(0, n.h - n.baseH) : 0);
 						n.baseH = bh;
-						n.h = bh;
 					}
 					shapes++;
 					await tick();
@@ -1125,12 +1129,13 @@
 		if (sc !== seededScope) return; // another map is open now
 		for (const b of before) {
 			const n = byId.get(b.id);
-			// Leave a card deleted since (no position row for it again) or placed by hand after the layout.
-			if (!n || n.fx != null || n.fy != null) continue;
+			// Leave a card placed by hand after the layout. A card not on the board now (hidden by a filter)
+			// still gets its pin back; a position row for an image deleted since is harmless.
+			if (n && (n.fx != null || n.fy != null)) continue;
 			const pinned = b.fx != null && b.fy != null;
 			const p = { x: b.x, y: b.y, fx: pinned ? b.fx : null, fy: pinned ? b.fy : null };
 			mem.set(b.id, p);
-			Object.assign(n, p);
+			if (n) Object.assign(n, p);
 			if (pinned) queueSave(b.id, b.fx as number, b.fy as number);
 		}
 		refreshAnchors();

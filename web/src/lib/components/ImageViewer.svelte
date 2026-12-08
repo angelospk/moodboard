@@ -276,6 +276,7 @@
 	$effect(() => {
 		if (src !== shown) {
 			shown = src ?? '';
+			failedSrc = '';
 			editing = false;
 			imageAspect = 0;
 			view = { ...RESET };

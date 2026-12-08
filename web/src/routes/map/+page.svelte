@@ -18,6 +18,7 @@
 		newId,
 		copyInspiration,
 		createInspiration,
+		getInspiration,
 		deleteInspiration,
 		updateInspiration,
 		imageUrls,
@@ -313,16 +314,15 @@
 		if (files.length) void addFiles(files, spot);
 	}
 
+	type Retry = { ids: string[]; at: { x: number; y: number }[]; projectId: string | null; level: string | null };
 	/** Ids of cards whose image is still uploading (shown faded; the panel waits for them). */
 	let uploading = $state.raw<Set<string>>(new Set());
 	const UPLOADS_AT_ONCE = 3;
 
 	/** Show every image at once where it was added, under its final id, and upload in the background
 	 *  (3 at a time). A failed upload takes its card away again, says why and offers to try again. */
-	async function addFiles(files: File[], spot: Spot, retry?: { id: string; projectId: string | null; level: string | null }) {
+	async function addFiles(files: File[], spot: Spot, retry?: Retry) {
 		const userId = data.userId;
-		// The first try was stored after all (a reload or the live feed brought it back): nothing to retry.
-		if (retry && items.some((i) => i.id === retry.id)) return;
 		if (!userId) {
 			toast({ text: t('map.signInToAdd'), tone: 'error' }, 5000);
 			return;
@@ -330,8 +330,8 @@
 		// A new image must be visible where it lands: clear what would hide or fade it.
 		search = '';
 		if (highlight && highlight !== spot.zone) highlight = null;
-		// A retry keeps the first try's id (a save the server stored but could not confirm is not made twice),
-		// project and level.
+		// A retry keeps the first try's ids (a save the server stored but could not confirm is not made
+		// twice), places, project and level.
 		const projectId = retry ? retry.projectId : newProjectId;
 		const tags = spot.zone ? [spot.zone] : [];
 		const lvl = retry ? retry.level : level || null;
@@ -340,6 +340,8 @@
 		const spots = new Map<string, { x: number; y: number }>();
 		const now = new Date().toISOString();
 		files.forEach((file, i) => {
+			// Stored after all (a reload or the live feed brought it back): nothing to retry.
+			if (retry && items.some((it) => it.id === retry.ids[i])) return;
 			try {
 				checkImage(file, true);
 			} catch (err) {
@@ -347,9 +349,9 @@
 				toast({ text: name + errText(err, t('map.imageNotSaved')), tone: 'error' }, 8000);
 				return;
 			}
-			const id = retry?.id ?? newId();
-			const x = spot.x + (i % cols) * (size + CARD_GAP);
-			const y = spot.y + Math.floor(i / cols) * (size * 0.9 + CARD_GAP);
+			const id = retry?.ids[i] ?? newId();
+			const x = retry?.at[i]?.x ?? spot.x + (i % cols) * (size + CARD_GAP);
+			const y = retry?.at[i]?.y ?? spot.y + Math.floor(i / cols) * (size * 0.9 + CARD_GAP);
 			localUrls = { ...localUrls, [id]: URL.createObjectURL(file) };
 			board?.place(id, x, y);
 			spots.set(id, { x, y });
@@ -366,35 +368,31 @@
 		const first = queue[0].id;
 		const busy = toast({ text: queue.length > 1 ? t('map.uploadingMany', { n: queue.length }) : t('map.uploadingOne'), tone: 'busy' }, 0);
 		let added = 0;
+		const failed: { id: string; file: File; err: unknown }[] = [];
 
+		const stored = (id: string, row: Inspiration) => {
+			// Keep edits made meanwhile on the board (e.g. a retag); take the server's file name.
+			const cur = items.find((i) => i.id === id);
+			const merged = cur ? { ...row, tags: cur.tags, project_id: cur.project_id, level: cur.level } : row;
+			if (pendingRows.has(id)) pendingRows.set(id, merged);
+			setItem(merged);
+			added++;
+			if (id === first && selectedId === null) select(id, { focus: true });
+		};
 		const upload = async ({ id, file }: { id: string; file: File }) => {
 			try {
-				const row = await createInspiration(data.pb, userId, file, { id, project_id: projectId, tags, level: lvl });
-				// Keep edits made meanwhile on the board (e.g. a retag); take the server's file name.
-				const cur = items.find((i) => i.id === id);
-				const merged = cur ? { ...row, tags: cur.tags, project_id: cur.project_id, level: cur.level } : row;
-				if (pendingRows.has(id)) pendingRows.set(id, merged);
-				setItem(merged);
-				added++;
-				if (id === first && selectedId === null) select(id, { focus: true });
+				stored(id, await createInspiration(data.pb, userId, file, { id, project_id: projectId, tags, level: lvl }));
 			} catch (err) {
+				// The answer may have been lost after the server stored it (a retry then meets its own id).
+				const row = await getInspiration(data.pb, id).catch(() => null);
+				if (row) return stored(id, row);
 				pendingRows.delete(id);
 				items = items.filter((i) => i.id !== id);
 				board?.forget(id);
 				URL.revokeObjectURL(localUrls[id]);
 				const { [id]: _, ...rest } = localUrls;
 				localUrls = rest;
-				const name = file.name && file.name !== 'image.png' ? `${file.name}: ` : '';
-				// The file is still in memory: one click puts it back where it was and tries again.
-				const again = { x: spots.get(id)?.x ?? spot.x, y: spots.get(id)?.y ?? spot.y, zone: spot.zone };
-				toast(
-					{
-						text: name + errText(err, t('map.imageNotSaved')),
-						tone: 'error',
-						action: { label: t('item.retry'), run: () => void addFiles([file], again, { id, projectId, level: lvl }) }
-					},
-					15000
-				);
+				failed.push({ id, file, err });
 			} finally {
 				const next = new Set(uploading);
 				next.delete(id);
@@ -410,6 +408,21 @@
 			})
 		);
 		dismiss(busy);
+		if (failed.length) {
+			// One message for the whole batch (the toast list is short), with one Retry for every failed file:
+			// the files are still in memory and go back where they were.
+			const f = failed[0];
+			const name = f.file.name && f.file.name !== 'image.png' ? `${f.file.name}: ` : '';
+			const again: Retry = { ids: failed.map((x) => x.id), at: failed.map((x) => spots.get(x.id) ?? spot), projectId, level: lvl };
+			toast(
+				{
+					text: failed.length === 1 ? name + errText(f.err, t('map.imageNotSaved')) : t('map.notSavedMany', { n: failed.length }),
+					tone: 'error',
+					action: { label: t('item.retry'), run: () => void addFiles(failed.map((x) => x.file), spot, again) }
+				},
+				15000
+			);
+		}
 		if (added > 1) toast(t('map.added', { n: added }));
 		// Reload only when nothing else is uploading (pending rows survive a reload anyway).
 		if (added && !uploading.size) void reloadData();
@@ -706,7 +719,7 @@
 		else if (e.code === 'KeyF') board?.fit();
 		else if (e.code === 'KeyL') void layoutAgain();
 		// Space on a focused control (a result arrow, Retry, Undo) presses that control, as everywhere else.
-		else if (e.code === 'Space' && selected && !uploading.has(selected.id) && !t?.closest('button:not(.node), a[href], select, summary')) openView(selected.id);
+		else if (e.code === 'Space' && selected && !uploading.has(selected.id) && !t?.closest('button:not(.node), a[href], input, select, summary, label')) openView(selected.id);
 		else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && selected && t?.getAttribute('type') !== 'range') {
 			step(e.key === 'ArrowLeft' ? -1 : 1);
 		} else return;

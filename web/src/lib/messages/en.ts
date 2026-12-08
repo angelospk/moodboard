@@ -134,6 +134,7 @@ export const en: Record<keyof typeof el, string> = {
 
 	'map.signInToAdd': 'Sign in to add images',
 	'map.imageNotSaved': 'The image was not saved',
+	'map.notSavedMany': '{n} images were not saved',
 	'map.uploadingMany': 'Uploading {n} images…',
 	'map.uploadingOne': 'Uploading the image…',
 	'map.added': '{n} images added',

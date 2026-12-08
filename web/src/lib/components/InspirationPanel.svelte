@@ -124,14 +124,20 @@
 	}
 
 	/** Close only once the edits are stored; on failure stay open with the error and «Ξανά». */
+	let alive = true;
+	$effect(() => () => {
+		alive = false;
+	});
+
 	export async function close() {
 		if (busy) return;
 		const target = id;
 		busy = 'leave';
 		const ok = await saver.flush();
 		busy = '';
-		// Another image was picked while the edits were being stored: that one stays open.
-		if (id !== target) return;
+		// Another image was picked while the edits were being stored, or this panel is gone: leave the
+		// panel now shown alone.
+		if (id !== target || !alive) return;
 		if (ok || confirm(t('panel.leaveConfirm'))) onclose();
 	}
 

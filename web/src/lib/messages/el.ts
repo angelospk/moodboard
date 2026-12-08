@@ -133,6 +133,7 @@ export const el = {
 
 	'map.signInToAdd': 'Συνδέσου για να προσθέσεις εικόνες',
 	'map.imageNotSaved': 'Η εικόνα δεν αποθηκεύτηκε',
+	'map.notSavedMany': '{n} εικόνες δεν αποθηκεύτηκαν',
 	'map.uploadingMany': 'Ανεβαίνουν {n} εικόνες…',
 	'map.uploadingOne': 'Ανεβαίνει η εικόνα…',
 	'map.added': 'Προστέθηκαν {n} εικόνες',

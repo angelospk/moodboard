@@ -160,7 +160,7 @@
 		</div>
 	{/if}
 
-	{#if filtering}
+	{#if filtering && grouped.sources.length}
 		<p class="found">
 			{tn('sources.sites', grouped.sources.length)} ·
 			{tn('common.images', grouped.sources.reduce((n, s) => n + s.items.length, 0))}
@@ -178,8 +178,10 @@
 			</p>
 		</div>
 	{:else if !grouped.sources.length}
-		<!-- The count line above already offers «Clear». -->
-		<div class="empty"><p>{t('sources.noMatch')}</p></div>
+		<div class="empty">
+			<p>{t('sources.noMatch')}</p>
+			<button type="button" class="btn ghost" onclick={clear}>{t('sources.clear')}</button>
+		</div>
 	{/if}
 
 	<datalist id="source-project-names">
