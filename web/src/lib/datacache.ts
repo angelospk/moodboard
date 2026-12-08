@@ -87,8 +87,9 @@ export async function swrLoad<T>(key: string, fetcher: () => Promise<T>, refresh
 		try {
 			v = await fetcher();
 		} catch (e) {
-			// A forced load that failed stays forced: the retry must ask the server again.
-			if (forced && seenGen.get(key) === gen) seenGen.set(key, prevGen);
+			// A forced load that failed stays forced: the retry must ask the server again. Only while it is
+			// still the newest read: a newer read already brought the data after the change.
+			if (forced && valid()) seenGen.set(key, prevGen);
 			throw e;
 		}
 		if (valid()) {

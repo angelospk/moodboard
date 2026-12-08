@@ -243,4 +243,64 @@ describe('forced load that fails', () => {
 		await expect(swrLoad('k', source<number | Error>(new Error('down')), () => {}, now)).rejects.toThrow('down');
 		expect(await swrLoad('k', source(5), () => {}, now)).toBe(5);
 	});
+
+	/** A fetcher whose calls the test settles by index, with a value or an error. */
+	function settled<T>() {
+		const calls: { ok: (v: T) => void; fail: (e: Error) => void }[] = [];
+		const f = () => new Promise<T>((ok, fail) => calls.push({ ok, fail }));
+		return { f, ok: (i: number, v: T) => calls[i].ok(v), fail: (i: number) => calls[i].fail(new Error('down')) };
+	}
+
+	it('an older forced read that fails after a newer forced read succeeded: no extra request', async () => {
+		store.setItem('mb:data:k', JSON.stringify(1));
+		const m = settled<number>();
+		forceNextLoad();
+		const older = swrLoad('k', m.f, () => {}, now); // forced read #0
+		forceNextLoad();
+		const newer = swrLoad('k', m.f, () => {}, now); // forced read #1
+		m.ok(1, 3);
+		expect(await newer).toBe(3);
+		m.fail(0); // the older read fails last
+		await expect(older).rejects.toThrow('down');
+		const f = source(9);
+		expect(await swrLoad('k', f, () => {}, now)).toBe(3);
+		expect(f.calls).toBe(0);
+		// Normal expiry still applies: after 30 s the server is asked in the background.
+		clock += 30_000;
+		expect(await swrLoad('k', f, () => {}, now)).toBe(3);
+		expect(f.calls).toBe(1);
+	});
+
+	it('an older forced read that fails after a newer background read succeeded: no extra request', async () => {
+		store.setItem('mb:data:k', JSON.stringify(1));
+		const m = settled<number>();
+		forceNextLoad();
+		const older = swrLoad('k', m.f, () => {}, now); // forced read #0
+		let refreshed = 0;
+		expect(await swrLoad('k', m.f, () => refreshed++, now)).toBe(1); // cached copy; background read #1
+		m.ok(1, 3);
+		await tick();
+		expect(refreshed).toBe(1);
+		m.fail(0);
+		await expect(older).rejects.toThrow('down');
+		const f = source(9);
+		expect(await swrLoad('k', f, () => {}, now)).toBe(3);
+		expect(f.calls).toBe(0);
+	});
+
+	it('the newest forced read fails after an older one answered: the retry asks the server again', async () => {
+		store.setItem('mb:data:k', JSON.stringify(1));
+		const m = settled<number>();
+		forceNextLoad();
+		const older = swrLoad('k', m.f, () => {}, now); // forced read #0
+		forceNextLoad();
+		const newer = swrLoad('k', m.f, () => {}, now); // forced read #1
+		m.ok(0, 2);
+		expect(await older).toBe(2);
+		m.fail(1);
+		await expect(newer).rejects.toThrow('down');
+		const f = source(5);
+		expect(await swrLoad('k', f, () => {}, now)).toBe(5);
+		expect(f.calls).toBe(1);
+	});
 });
