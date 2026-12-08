@@ -133,6 +133,7 @@ export const en: Record<keyof typeof el, string> = {
 	'map.noClipboardImage': 'There is no image on the clipboard',
 	'map.pressPaste': 'Press {mod}V to paste',
 	'map.stillUploading': 'The image is still uploading…',
+	'map.laidOut': 'Laid out again: the places you set are gone',
 	'map.undo': 'Undo',
 	'map.tagNotSaved': 'The tag was not saved',
 	'map.undoFailed': 'Undo failed',

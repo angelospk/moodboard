@@ -1081,8 +1081,13 @@
 	}
 
 	/** Unpin every card in view, forget their saved spots and lay the board out again. */
-	export async function autoLayout() {
+	/** Lay the cards in view out again. Cards placed by hand lose their spot; the answer is a function
+	 *  that puts every card back (undefined when no card was placed by hand, so nothing is lost). */
+	export async function autoLayout(): Promise<(() => void) | undefined> {
 		const keys = nodes.map((n) => n.id);
+		const before = nodes.map((n) => ({ id: n.id, x: n.x, y: n.y, fx: n.fx, fy: n.fy }));
+		const scopeBefore = seededScope;
+		const undo = before.some((b) => b.fx != null && b.fy != null) ? () => undoLayout(before, scopeBefore) : undefined;
 		for (const n of nodes) {
 			n.fx = null;
 			n.fy = null;
@@ -1093,9 +1098,27 @@
 		autoFit = true;
 		fitPending = true;
 		reheat(0.9);
-		if (!canSave || !seededScope) return;
+		if (!canSave || !seededScope) return undo;
 		const sc = seededScope;
 		await serial(() => deletePosition(pb, sc, keys), t('board.layoutNotSaved'));
+		return undo;
+	}
+
+	/** Undo of autoLayout: every card back where it was, hand-placed cards pinned (and saved) again. */
+	function undoLayout(before: { id: string; x?: number; y?: number; fx?: number | null; fy?: number | null }[], sc: string | null) {
+		if (sc !== seededScope) return; // another map is open now
+		for (const b of before) {
+			const pinned = b.fx != null && b.fy != null;
+			const p = { x: b.x, y: b.y, fx: pinned ? b.fx : null, fy: pinned ? b.fy : null };
+			mem.set(b.id, p);
+			const n = byId.get(b.id);
+			if (n) Object.assign(n, p);
+			if (pinned) queueSave(b.id, b.fx as number, b.fy as number);
+		}
+		refreshAnchors();
+		autoFit = false;
+		fitPending = false;
+		reheat(0.3);
 	}
 
 	// ------------------------------------------------------------- Lifecycle

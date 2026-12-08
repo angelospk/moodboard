@@ -132,6 +132,7 @@ export const el = {
 	'map.noClipboardImage': 'Δεν υπάρχει εικόνα στο πρόχειρο',
 	'map.pressPaste': 'Πάτα {mod}V για επικόλληση',
 	'map.stillUploading': 'Η εικόνα ανεβαίνει ακόμα…',
+	'map.laidOut': 'Νέα διάταξη: οι θέσεις που είχες ορίσει χάθηκαν',
 	'map.undo': 'Αναίρεση',
 	'map.tagNotSaved': 'Το tag δεν αποθηκεύτηκε',
 	'map.undoFailed': 'Η αναίρεση απέτυχε',

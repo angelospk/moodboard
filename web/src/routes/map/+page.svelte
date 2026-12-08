@@ -431,6 +431,12 @@
 	}
 
 	/** Undo only the retag: later tag edits stay. */
+	/** Auto layout, with an undo when it moved cards that were placed by hand. */
+	async function layoutAgain() {
+		const undo = await board?.autoLayout();
+		if (undo) toast({ text: t('map.laidOut'), action: { label: t('map.undo'), run: undo } }, 8000);
+	}
+
 	async function undoRezone(id: string, tag: string, prev: string[], from: From) {
 		const cur = items.find((i) => i.id === id);
 		if (!cur) return;
@@ -656,7 +662,7 @@
 		// e.code, so the keys also work with a Greek keyboard layout.
 		if (e.code === 'KeyN') pickFiles(null);
 		else if (e.code === 'KeyF') board?.fit();
-		else if (e.code === 'KeyL') void board?.autoLayout();
+		else if (e.code === 'KeyL') void layoutAgain();
 		else if (e.code === 'Space' && selected && !uploading.has(selected.id)) openView(selected.id);
 		else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && selected && t?.getAttribute('type') !== 'range') {
 			step(e.key === 'ArrowLeft' ? -1 : 1);
@@ -862,7 +868,7 @@
 					inset={rightInset}
 					onadd={() => pickFiles(null)}
 					onfit={() => board?.fit()}
-					onlayout={() => void board?.autoLayout()}
+					onlayout={() => void layoutAgain()}
 				/>
 			{/if}
 			<Toasts {toasts} inset={rightInset} ondismiss={dismiss} />
