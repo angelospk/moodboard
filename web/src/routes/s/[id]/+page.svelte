@@ -133,6 +133,7 @@
 				sourceUrl={viewItem.source_url}
 				crop={viewItem.crop}
 				regions={viewItem.regions}
+				note={viewItem.note}
 				tags={viewTags}
 				tag={viewTag}
 				position={{ n: viewIndex + 1, of: viewList.length }}

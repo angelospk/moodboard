@@ -287,6 +287,7 @@ export const el = {
 
 	'viewer.aria': 'Πλήρης οθόνη',
 	'viewer.marks': 'Σημεία (M)',
+	'viewer.note': 'Σημείωση',
 	'viewer.marksCount': 'Σημεία · {n}',
 	'viewer.crop': 'Περικοπή (C)',
 	'viewer.cropLabel': 'Περικοπή',

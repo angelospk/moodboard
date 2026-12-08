@@ -288,6 +288,7 @@ export const en: Record<keyof typeof el, string> = {
 
 	'viewer.aria': 'Full screen',
 	'viewer.marks': 'Marks (M)',
+	'viewer.note': 'Note',
 	'viewer.marksCount': 'Marks · {n}',
 	'viewer.crop': 'Crop (C)',
 	'viewer.cropLabel': 'Crop',

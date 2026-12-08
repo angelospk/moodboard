@@ -39,14 +39,46 @@
 		/** Urls of the images the arrows lead to, most likely first (see neighborUrls). They download
 		 *  quietly once this image has loaded. */
 		neighbors?: string[];
+		/** The image's note: hidden by default (the picture comes first), one click shows it. */
+		note?: string;
 	}
-	let { src, gif = false, alt = '', sourceUrl = null, crop, regions = [], oncrop, onedit, onclose, onprev, onnext, tags = [], tag = null, position, ontag, neighbors = [] }: Props = $props();
+	let { src, gif = false, alt = '', sourceUrl = null, crop, regions = [], oncrop, onedit, onclose, onprev, onnext, tags = [], tag = null, position, ontag, neighbors = [], note = '' }: Props = $props();
 	const showTags = $derived(!!ontag && tags.length > 0);
 
 	// The image fades in when it has loaded. Until then the 480 px thumbnail (already in the browser from
 	// the card) shows blurred, but only if the full image takes longer than a moment.
 	let loadedSrc = $state('');
 	const ready = $derived(!!src && loadedSrc === src);
+	/** The image could not load (deleted file, ended link, offline): say so instead of a blank stage. */
+	let failedSrc = $state('');
+	const failed = $derived(!!src && failedSrc === src);
+
+	// The note is one click away and stays open or closed from image to image, also next time.
+	const NOTE_KEY = 'mb.viewerNote';
+	const HINT_KEY = 'mb.zoomHintSeen';
+	const stored = (key: string) => {
+		try {
+			return localStorage.getItem(key) === '1';
+		} catch {
+			return false;
+		}
+	};
+	const store = (key: string, on: boolean) => {
+		try {
+			if (on) localStorage.setItem(key, '1');
+			else localStorage.removeItem(key);
+		} catch {
+			/* private window: only this visit remembers */
+		}
+	};
+	let showNote = $state(stored(NOTE_KEY));
+	const noteText = $derived(note.trim());
+	function toggleNote() {
+		showNote = !showNote;
+		store(NOTE_KEY, showNote);
+	}
+	/** The gesture hint is for the first visits only: it goes once the user has zoomed. */
+	let hintSeen = $state(stored(HINT_KEY));
 	const placeholder = $derived(src ? thumbUrl(src) : null);
 	const prefetcher = new Prefetcher();
 	$effect(() => () => prefetcher.stop());
@@ -258,9 +290,44 @@
 		}
 	});
 
+	// Focus goes back to what opened the viewer (a card, the expand button) when it closes. Read before
+	// the close button takes the focus below.
+	const opener = typeof document === 'undefined' ? null : (document.activeElement as HTMLElement | null);
+	$effect(() => () => {
+		if (opener?.isConnected && opener !== document.body) opener.focus({ preventScroll: true });
+	});
 	$effect(() => {
 		closeBtn?.focus();
 	});
+	$effect(() => {
+		if (zoomed && !hintSeen) {
+			hintSeen = true;
+			store(HINT_KEY, true);
+		}
+	});
+
+	let root = $state<HTMLDivElement | null>(null);
+	/** Tab and Shift+Tab stay inside the viewer (it covers the page, which is not usable meanwhile). */
+	function trapTab(e: KeyboardEvent) {
+		if (!root) return;
+		const items = [...root.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])')].filter(
+			(el) => el.offsetParent !== null || el === document.activeElement
+		);
+		if (!items.length) return;
+		const first = items[0];
+		const last = items[items.length - 1];
+		const at = document.activeElement as HTMLElement | null;
+		if (!at || !root.contains(at)) {
+			e.preventDefault();
+			(e.shiftKey ? last : first).focus();
+		} else if (e.shiftKey && at === first) {
+			e.preventDefault();
+			last.focus();
+		} else if (!e.shiftKey && at === last) {
+			e.preventDefault();
+			first.focus();
+		}
+	}
 
 	const host = $derived.by(() => {
 		try {
@@ -346,7 +413,9 @@
 	}
 
 	function onKey(e: KeyboardEvent) {
-		if (e.key === 'Escape') {
+		if (e.key === 'Tab') {
+			trapTab(e);
+		} else if (e.key === 'Escape') {
 			e.preventDefault();
 			e.stopPropagation();
 			if (editing) editing = false;
@@ -391,7 +460,7 @@
 	onblur={() => (loupeKey = false)}
 />
 
-<div class="viewer" class:hastags={showTags} role="dialog" aria-modal="true" aria-label={t('viewer.aria')}>
+<div class="viewer" class:hastags={showTags} role="dialog" aria-modal="true" aria-label={t('viewer.aria')} bind:this={root}>
 	<header>
 		<div class="meta">
 			{#if host}
@@ -399,6 +468,12 @@
 			{/if}
 		</div>
 		<div class="tools">
+			{#if !editing && noteText}
+				<button type="button" class="tool" class:on={showNote} aria-pressed={showNote} aria-controls="viewer-note" onclick={toggleNote}>
+					<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 4.5h9M3.5 8h9M3.5 11.5h5.5" /></svg>
+					{t('viewer.note')}
+				</button>
+			{/if}
 			{#if !editing && regions.length}
 				<button type="button" class="tool" class:on={showMarks} aria-pressed={showMarks} title={t('viewer.marks')} onclick={() => (showMarks = !showMarks)}>
 					<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3.5" width="11" height="9" rx="1" /></svg>
@@ -481,7 +556,7 @@
 						<img class="main" {src} {alt} draggable="false" class:ready onload={(e) => {
 							mainNatural = (e.currentTarget as HTMLImageElement).naturalWidth;
 							loadedSrc = src ?? '';
-						}} onerror={() => (loadedSrc = src ?? '')} {@attach measure} />
+						}} onerror={() => ((loadedSrc = src ?? ''), (failedSrc = src ?? ''))} {@attach measure} />
 						{#if wantHi && hiSrc && hiSrc !== src && hiUrl}
 							<img
 								class="hi"
@@ -535,8 +610,16 @@
 					</div>
 				</div>
 			</div>
+			{#if failed}
+				<p class="missing over" role="status">{t('viewer.unavailable')}</p>
+			{/if}
 		{:else}
 			<p class="missing">{t('viewer.unavailable')}</p>
+		{/if}
+
+		{#if showNote && noteText && !editing}
+			<!-- Over the bottom of the picture, so opening it does not shrink or move the image. -->
+			<p class="vnote" id="viewer-note">{noteText}</p>
 		{/if}
 
 		{#if onnext && !editing}
@@ -569,7 +652,7 @@
 				<button type="button" class="tool primary" onclick={save}>{t('common.save')} <span class="kbd">↵</span></button>
 			</div>
 		{:else if src}
-			<p class="hint">{t('viewer.zoomHint')}</p>
+			<p class="hint" class:gone={hintSeen}>{t('viewer.zoomHint')}</p>
 			<div class="zoombar" role="group" aria-label={t('viewer.zoom')}>
 				<button type="button" class="tool icon" aria-label={t('viewer.zoomOut')} title={`${t('viewer.zoomOut')} (−)`} disabled={!zoomed} onclick={() => zoomStep(1 / 1.5)}>
 					<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8h9" /></svg>
@@ -597,7 +680,7 @@
 		z-index: 100;
 		display: grid;
 		grid-template-rows: auto 1fr auto;
-		background: rgb(12 11 10 / 0.94);
+		background: rgb(12 11 10);
 		color: rgb(236 232 224);
 		color-scheme: dark;
 		animation: fade 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
@@ -992,6 +1075,32 @@
 	}
 	.missing {
 		color: rgb(236 232 224 / 0.7);
+	}
+	.missing.over {
+		position: absolute;
+		margin: 0;
+	}
+	.hint.gone {
+		visibility: hidden;
+	}
+	.vnote {
+		position: absolute;
+		bottom: 12px;
+		left: 50%;
+		z-index: 1;
+		transform: translateX(-50%);
+		width: max-content;
+		max-width: min(68ch, calc(100vw - 32px));
+		max-height: 30vh;
+		margin: 0;
+		padding: 10px 14px;
+		overflow: auto;
+		border-radius: 10px;
+		background: rgb(12 11 10 / 0.82);
+		box-shadow: 0 0 0 1px rgb(255 255 255 / 0.12);
+		font-size: 14px;
+		line-height: 1.5;
+		white-space: pre-wrap;
 	}
 	.hastags .stage {
 		--max-h: calc(100vh - 176px);
