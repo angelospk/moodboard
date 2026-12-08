@@ -261,7 +261,8 @@ func summaryPrompt(e *core.RequestEvent, p *core.Record, recs []*core.Record) st
 	return "You help an architect describe one moodboard project. Below are the project's name and description, " +
 		"a sample of its images, its most used tags with counts, and some of the owner's notes.\n" +
 		"Write a description of 3 to 5 sentences about what unites these images: subject, style, materials, mood, use. " +
-		"Use only what the images, tags and notes show.\n" +
+		"Use only what the images, tags and notes show. " +
+		"If the project already has a description, keep what still holds, in the owner's words, and add what the images show now.\n" +
 		"Answer as JSON {\"parts\": [...]}. Read the parts in order to get the description. A part has either \"text\" " +
 		"(what you are sure of) or \"choices\" (2 or 3 different wordings or readings of something you are not sure of: " +
 		"the style, a detail, who it is for). Make every choice fit the words around it, so any combination reads well. " +

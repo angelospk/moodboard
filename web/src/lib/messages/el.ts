@@ -290,6 +290,8 @@ export const el = {
 	'viewer.aria': 'Πλήρης οθόνη',
 	'viewer.marks': 'Σημεία (M)',
 	'viewer.note': 'Σημείωση',
+	'viewer.similar': 'Παρόμοιες',
+	'viewer.showSimilar': 'Δείξε αυτή την εικόνα',
 	'viewer.marksCount': 'Σημεία · {n}',
 	'viewer.crop': 'Περικοπή (C)',
 	'viewer.cropLabel': 'Περικοπή',
@@ -471,6 +473,10 @@ export const el = {
 	'summary.failed': 'Η πρόταση απέτυχε. Δοκίμασε ξανά.',
 	'summary.saveFailed': 'Η περιγραφή δεν αποθηκεύτηκε.',
 	'summary.saved': 'Αποθηκεύτηκε',
+	'summary.grown': '+{n} νέες εικόνες από την τελευταία περιγραφή. Ίσως δείχνουν και κάτι καινούργιο.',
+	'summary.none': '{n} εικόνες και καμία περιγραφή ακόμα.',
+	'summary.refresh': '✦ Ανανέωση με AI',
+	'summary.keep': 'Μένει όπως είναι',
 
 	'lang.label': 'Γλώσσα'
 }

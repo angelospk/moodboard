@@ -41,8 +41,12 @@
 		neighbors?: string[];
 		/** The image's note: hidden by default (the picture comes first), one click shows it. */
 		note?: string;
+		/** Images of the same project that look alike (thumbnail urls), shown as a strip under the image. */
+		similar?: { id: string; src: string }[];
+		/** Show a similar image in the viewer. Undefined hides the strip. */
+		onsimilar?: (id: string) => void;
 	}
-	let { src, gif = false, alt = '', sourceUrl = null, crop, regions = [], oncrop, onedit, onclose, onprev, onnext, tags = [], tag = null, position, ontag, neighbors = [], note = '' }: Props = $props();
+	let { src, gif = false, alt = '', sourceUrl = null, crop, regions = [], oncrop, onedit, onclose, onprev, onnext, tags = [], tag = null, position, ontag, neighbors = [], note = '', similar = [], onsimilar }: Props = $props();
 	const showTags = $derived(!!ontag && tags.length > 0);
 
 	// The image fades in when it has loaded. Until then the 480 px thumbnail (already in the browser from
@@ -654,7 +658,18 @@
 				<button type="button" class="tool primary" onclick={save}>{t('common.save')} <span class="kbd">↵</span></button>
 			</div>
 		{:else if src}
-			<p class="hint" class:gone={hintSeen}>{t('viewer.zoomHint')}</p>
+			{#if onsimilar && similar.length}
+				<nav class="similar" aria-label={t('similar.title')}>
+					<span class="slabel">{t('viewer.similar')}</span>
+					{#each similar as s (s.id)}
+						<button type="button" class="sim" title={t('viewer.showSimilar')} onclick={() => onsimilar(s.id)}>
+							<img src={s.src} alt="" loading="lazy" draggable="false" />
+						</button>
+					{/each}
+				</nav>
+			{:else}
+				<p class="hint" class:gone={hintSeen}>{t('viewer.zoomHint')}</p>
+			{/if}
 			<div class="zoombar" role="group" aria-label={t('viewer.zoom')}>
 				<button type="button" class="tool icon" aria-label={t('viewer.zoomOut')} title={`${t('viewer.zoomOut')} (−)`} disabled={!zoomed} onclick={() => zoomStep(1 / 1.5)}>
 					<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8h9" /></svg>
@@ -1084,6 +1099,44 @@
 	}
 	.hint.gone {
 		visibility: hidden;
+	}
+	/* Images alike, from the same project: small, so the picture stays the subject. */
+	.similar {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		min-width: 0;
+		overflow-x: auto;
+		scrollbar-width: none;
+	}
+	.slabel {
+		margin-right: 4px;
+		color: rgb(236 232 224 / 0.6);
+		font-size: 12.5px;
+		white-space: nowrap;
+	}
+	.sim {
+		flex: none;
+		width: 44px;
+		height: 44px;
+		padding: 0;
+		overflow: hidden;
+		border: 1px solid rgb(255 255 255 / 0.14);
+		border-radius: 6px;
+		background: rgb(255 255 255 / 0.06);
+		opacity: 0.8;
+		transition: opacity 0.15s, border-color 0.15s;
+	}
+	.sim:hover,
+	.sim:focus-visible {
+		opacity: 1;
+		border-color: rgb(255 255 255 / 0.6);
+	}
+	.sim img {
+		display: block;
+		width: 100%;
+		height: 100%;
+		object-fit: cover;
 	}
 	.vnote {
 		position: absolute;

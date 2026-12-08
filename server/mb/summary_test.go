@@ -86,6 +86,23 @@ func TestSummaryDraftSendsAProjectSampleAndReturnsChoices(t *testing.T) {
 	}
 }
 
+// A project that already has a description gets an update of it, not a new text: the owner's words stay
+// where they still hold. The owner can record how many images the description was written for.
+func TestSummaryDraftBuildsOnTheOwnersDescription(t *testing.T) {
+	f := newFakeGemini(t, goodDraft)
+	e, _, tok, project := summaryProject(t, f, 3, 100)
+	if code, out := draft(e, tok, project, "el"); code != 200 {
+		t.Fatalf("%d %s", code, out)
+	}
+	if !strings.Contains(f.calls[len(f.calls)-1].body, "keep what still holds") {
+		t.Fatal("the prompt must ask to keep the owner's description where it still holds")
+	}
+	code, out := e.req("PATCH", "/api/collections/projects/records/"+project, tok, strings.NewReader(`{"described_images":3}`), "application/json")
+	if code != 200 || !strings.Contains(out, `"described_images":3`) {
+		t.Fatalf("owner sets described_images: %d %s", code, out)
+	}
+}
+
 func TestSummaryDraftAsksInEnglishWhenTheAppIsEnglish(t *testing.T) {
 	f := newFakeGemini(t, goodDraft)
 	e, _, tok, project := summaryProject(t, f, 2, 100)

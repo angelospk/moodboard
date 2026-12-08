@@ -34,6 +34,8 @@ export interface Project {
 	description: string;
 	/** Put away by the owner: hidden from the project list and pickers, images kept. */
 	archived: boolean;
+	/** Images the project had when its description was last saved (or the refresh offer dismissed). */
+	described_images: number;
 	created_at: string;
 }
 

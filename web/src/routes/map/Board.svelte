@@ -1177,6 +1177,8 @@
 	const zoneHasMatch = (tag: string) => !!members.get(tag)?.some((n) => matches?.has(n.item.id));
 	const faded = (i: Inspiration) =>
 		(matches !== null && !matches.has(i.id)) || (highlight !== null && !(i.tags ?? []).includes(highlight));
+	/** A card a search or a highlighted tag finds: it gets a ring, so the results lead, not the fading. */
+	const hit = (i: Inspiration) => (matches !== null || highlight !== null) && !faded(i);
 	const alt = (i: Inspiration) => (i.note ? i.note.slice(0, 80) : t('board.altNoNote'));
 </script>
 
@@ -1240,6 +1242,7 @@
 				class="node"
 				class:sel={selectedId === item.id}
 				class:fade={faded(item)}
+				class:hit={hit(item)}
 				class:uploading={uploading.has(item.id)}
 				aria-busy={uploading.has(item.id)}
 				data-id={n.id}
@@ -1391,7 +1394,7 @@
 			border-color 0.18s cubic-bezier(0.2, 0.8, 0.2, 1);
 	}
 	.zone.dim {
-		opacity: 0.3;
+		opacity: 0.5;
 	}
 	.zone.hl {
 		background: color-mix(in srgb, var(--z) 16%, transparent);
@@ -1443,8 +1446,12 @@
 		transition: opacity 0.18s cubic-bezier(0.2, 0.8, 0.2, 1);
 		outline: none;
 	}
+	/* The other cards step back but stay readable as context (at 0.15 the board looked broken). */
 	.node.fade {
-		opacity: 0.15;
+		opacity: 0.4;
+	}
+	.node.fade .shot img {
+		filter: grayscale(1);
 	}
 	/* Still uploading: the local preview shows at once, dimmed, with a thin moving bar. */
 	.node.uploading .shot img {
@@ -1498,6 +1505,11 @@
 		box-shadow:
 			0 2px 4px rgb(0 0 0 / 0.08),
 			0 22px 40px -16px rgb(0 0 0 / 0.4);
+	}
+	.node.hit .card {
+		box-shadow:
+			0 0 0 2px color-mix(in srgb, var(--accent) 65%, transparent),
+			0 8px 24px -12px rgb(0 0 0 / 0.3);
 	}
 	.node.sel .card {
 		box-shadow:

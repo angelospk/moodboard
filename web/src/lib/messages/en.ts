@@ -291,6 +291,8 @@ export const en: Record<keyof typeof el, string> = {
 	'viewer.aria': 'Full screen',
 	'viewer.marks': 'Marks (M)',
 	'viewer.note': 'Note',
+	'viewer.similar': 'Alike',
+	'viewer.showSimilar': 'Show this image',
 	'viewer.marksCount': 'Marks · {n}',
 	'viewer.crop': 'Crop (C)',
 	'viewer.cropLabel': 'Crop',
@@ -472,6 +474,10 @@ export const en: Record<keyof typeof el, string> = {
 	'summary.failed': 'The draft failed. Try again.',
 	'summary.saveFailed': 'The description was not saved.',
 	'summary.saved': 'Saved',
+	'summary.grown': '+{n} new images since the description was written. They may show something new.',
+	'summary.none': '{n} images and no description yet.',
+	'summary.refresh': '✦ Refresh with AI',
+	'summary.keep': 'Keep as is',
 
 	'lang.label': 'Language'
 }

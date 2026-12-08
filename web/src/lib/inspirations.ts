@@ -99,7 +99,14 @@ function toCrop(v: unknown): Crop | null {
 }
 
 export function toProject(r: RecordModel): Project {
-	return { id: r.id, name: r.name, description: r.description ?? '', archived: !!r.archived, created_at: r.created_at };
+	return {
+		id: r.id,
+		name: r.name,
+		description: r.description ?? '',
+		archived: !!r.archived,
+		described_images: r.described_images ?? 0,
+		created_at: r.created_at
+	};
 }
 
 /** The user's projects, by name. */
@@ -118,8 +125,16 @@ export async function createProject(pb: PocketBase, userId: string, name: string
 }
 
 /** Save a project's description (what unites its images; the public board shows it). */
-export async function setProjectDescription(pb: PocketBase, id: string, description: string): Promise<Project> {
-	return toProject(await pb.collection('projects').update(id, { description: description.trim() }));
+/** Save the description; `images` (the project's image count now) marks what it was written for. */
+export async function setProjectDescription(pb: PocketBase, id: string, description: string, images?: number): Promise<Project> {
+	const fields: Record<string, unknown> = { description: description.trim() };
+	if (images !== undefined) fields.described_images = images;
+	return toProject(await pb.collection('projects').update(id, fields));
+}
+
+/** The owner keeps the description as it is: no refresh offer until the project grows again. */
+export async function markDescribed(pb: PocketBase, id: string, images: number): Promise<Project> {
+	return toProject(await pb.collection('projects').update(id, { described_images: images }));
 }
 
 /** Rename a project. A name another project already has is refused. */

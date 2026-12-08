@@ -674,6 +674,8 @@
 						pb={data.pb}
 						projectId={selectedProject.id}
 						description={selectedProject.description}
+						images={groups.get(selectedProject.id)?.length ?? 0}
+						described={selectedProject.described_images}
 						{aiAllowed}
 						onsaved={() => void reloadData()}
 					/>

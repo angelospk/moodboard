@@ -2,22 +2,40 @@
 	import { t } from '#lib/i18n.js';
 	import type PocketBase from 'pocketbase';
 	import { untrack } from 'svelte';
-	import { setProjectDescription } from '#lib/inspirations.js';
+	import { markDescribed, setProjectDescription } from '#lib/inspirations.js';
+	import { descriptionNudge } from '#lib/describe.js';
 	import { composeDraft, draftSummary, SmartSearchError, type DraftPart } from '#lib/semantic.js';
 
 	// The description of a project. The owner writes it; the AI drafts it only when the button is pressed.
 	// A draft has places where the AI is unsure and offers 2-3 readings: the owner picks one at each place,
 	// then edits the text. Nothing is saved until the owner uses the text or leaves the field.
+	// The text stays the owner's: when the project has grown well past what the description was written for,
+	// a quiet line offers a fresh draft (built on the current text) or lets the owner keep it.
 	let {
 		pb,
 		projectId,
 		description,
 		aiAllowed,
+		images,
+		described,
 		onsaved
-	}: { pb: PocketBase; projectId: string; description: string; aiAllowed: boolean; onsaved: () => void } = $props();
+	}: {
+		pb: PocketBase;
+		projectId: string;
+		description: string;
+		aiAllowed: boolean;
+		/** Images in the project now. */
+		images: number;
+		/** Images it had when the description was last saved or the offer dismissed. */
+		described: number;
+		onsaved: () => void;
+	} = $props();
+
 
 	let text = $state(untrack(() => description));
 	let savedText = $state(untrack(() => description));
+	let describedNow = $state(untrack(() => described));
+	const nudge = $derived(descriptionNudge({ images, described: describedNow, hasText: savedText.trim() !== '' }));
 	let status = $state<'idle' | 'saving' | 'saved' | 'error'>('idle');
 
 	let drafting = $state(false);
@@ -33,9 +51,10 @@
 		sentText = next;
 		status = 'saving';
 		try {
-			await setProjectDescription(pb, projectId, next);
+			await setProjectDescription(pb, projectId, next, images);
 			if (sentText !== next) return; // a newer save follows and sets the state
 			savedText = next;
+			describedNow = images;
 			status = 'saved';
 			onsaved();
 		} catch {
@@ -61,6 +80,15 @@
 			error = e instanceof SmartSearchError && e.kind === 'limit' ? t('summary.limit') : t('summary.failed');
 		} finally {
 			drafting = false;
+		}
+	}
+
+	async function keep() {
+		describedNow = images;
+		try {
+			await markDescribed(pb, projectId, images);
+		} catch {
+			/* the offer only comes back on the next visit */
 		}
 	}
 
@@ -91,6 +119,14 @@
 			</button>
 		{/if}
 	</div>
+
+	{#if nudge && !parts && !drafting}
+		<p class="nudge" role="status">
+			<span>{savedText.trim() ? t('summary.grown', { n: nudge }) : t('summary.none', { n: nudge })}</span>
+			{#if aiAllowed}<button class="btn" type="button" onclick={draft}>{savedText.trim() ? t('summary.refresh') : t('summary.draft')}</button>{/if}
+			<button class="btn ghost" type="button" onclick={keep}>{t('summary.keep')}</button>
+		</p>
+	{/if}
 
 	{#if parts}
 		<div class="draft" role="group" aria-label={t('summary.pick')}>
@@ -171,6 +207,21 @@
 		font-size: 0.95rem;
 		line-height: 1.5;
 		background: var(--raised, var(--surface));
+	}
+	.nudge {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		flex-wrap: wrap;
+		margin: 0;
+		padding: 8px 10px 8px 12px;
+		border-left: 3px solid var(--accent);
+		border-radius: 0 var(--r-ctl) var(--r-ctl) 0;
+		background: var(--accent-soft);
+		font-size: 0.85rem;
+	}
+	.nudge span {
+		flex: 1 1 220px;
 	}
 	.draft {
 		display: grid;

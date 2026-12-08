@@ -8,8 +8,8 @@
 	// Board.svelte owns the canvas (simulation, pan/zoom, drag, drop, saved positions); this page owns
 	// the data, filters, selection, adding images, menus and toasts.
 	import { goto } from '$app/navigation';
-	import { searchByMeaning, SmartSearchError } from '#lib/semantic.js';
-	import { needSmart } from '#lib/smart.svelte.js';
+	import { searchByMeaning, similarTo, SmartSearchError } from '#lib/semantic.js';
+	import { needSmart, smart } from '#lib/smart.svelte.js';
 	import { page } from '$app/state';
 	import { onMount, tick, untrack } from 'svelte';
 	import type { Crop, Inspiration, Level } from '#lib/types.js';
@@ -22,7 +22,8 @@
 		deleteInspiration,
 		updateInspiration,
 		imageUrls,
-		toInspiration
+		toInspiration,
+		thumbUrl
 	} from '#lib/inspirations.js';
 	import { applyEvent, subscribeLive } from '#lib/realtime.js';
 	import type { RecordModel, RecordSubscription } from 'pocketbase';
@@ -555,6 +556,38 @@
 		viewTag = (id && items.find((i) => i.id === id)?.tags?.[0]) || null;
 		viewId = id;
 	}
+	/** Images of the same project that look like the one in the viewer (no model call: stored vectors). */
+	let viewSimilar = $state<{ id: string; src: string }[]>([]);
+	let similarRun = 0;
+	$effect(() => {
+		const id = viewId;
+		const run = ++similarRun;
+		if (!id || !smart.embed) {
+			viewSimilar = [];
+			return;
+		}
+		void similarTo(data.pb, id, 'project', 8)
+			.then((r) => {
+				if (run !== similarRun) return;
+				// Only images this map has loaded: they open in the viewer at once.
+				viewSimilar = r.results.flatMap((h) => {
+					const it = untrack(() => items.find((i) => i.id === h.id));
+					const src = it ? thumbUrl(urlOf(it)) : null;
+					return it && src ? [{ id: it.id, src }] : [];
+				});
+			})
+			.catch(() => {
+				if (run === similarRun) viewSimilar = [];
+			});
+	});
+	/** A similar image: shown among its tag's images when it has the shown tag, else among every image. */
+	function showSimilar(id: string) {
+		if (viewList.some((i) => i.id === id)) viewId = id;
+		else if (filtered.some((i) => i.id === id)) {
+			viewTag = null;
+			viewId = id;
+		}
+	}
 	/** Another tag chip: stay on the image when it has the tag, else go to the tag's first image. */
 	function pickViewTag(tag: string | null) {
 		const list = viewerList(filtered, tag);
@@ -990,6 +1023,8 @@
 				crop={viewItem.crop}
 				regions={viewItem.regions}
 				note={viewItem.note}
+				similar={viewSimilar.filter((s) => s.id !== viewItem.id && filtered.some((i) => i.id === s.id))}
+				onsimilar={showSimilar}
 				tags={viewTags}
 				tag={viewTag}
 				position={{ n: viewIndex + 1, of: viewList.length }}
