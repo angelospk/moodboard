@@ -36,7 +36,7 @@
 	import Toasts, { type Toast } from './Toasts.svelte';
 	import Icon from './Icon.svelte';
 	import ShareMenu from './ShareMenu.svelte';
-	import { CARD_GAP, isTyping, searchText, viewerList, zoneColors } from './board.js';
+	import { CARD_GAP, isTyping, resultIds, searchText, viewerList, zoneColors } from './board.js';
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
@@ -199,9 +199,33 @@
 	let focusNote = $state(false);
 	let innerWidth = $state(1280);
 	let innerHeight = $state(800);
+	/** Phone: the panel sheet at (nearly) full height. */
+	let sheetTall = $state(false);
 
 	const selIndex = $derived(selectedId ? filtered.findIndex((i) => i.id === selectedId) : -1);
 	const selected = $derived(selIndex >= 0 ? filtered[selIndex] : null);
+
+	/** What a search and a highlighted tag leave, in stepping order (best first for a search by
+	 *  meaning); null when neither narrows the view. The board dims the rest, so it keeps its shape. */
+	const results = $derived(
+		resultIds(filtered, { matches, ranked: byMeaning && meaning ? meaning.ids : null, tag: highlight })
+	);
+	const resultPos = $derived(results && selectedId ? results.indexOf(selectedId) : -1);
+	/** ‹ › in the panel follow the results while the selected card is one of them. */
+	const navIds = $derived(resultPos >= 0 && results ? results : filtered.map((i) => i.id));
+	const navPos = $derived(selectedId ? navIds.indexOf(selectedId) : -1);
+
+	function stepResult(dir: -1 | 1) {
+		if (!results?.length) return;
+		const i = resultPos < 0 ? (dir > 0 ? 0 : results.length - 1) : (resultPos + dir + results.length) % results.length;
+		select(results[i]);
+	}
+
+	function clearSearch() {
+		search = '';
+		meaning = null;
+		highlight = null;
+	}
 	const panelOpen = $derived(!!selected && !!data.userId);
 	const rightInset = $derived(panelOpen && innerWidth > MOBILE ? PANEL_W : 0);
 	/** Phone: screen px at the bottom covered by the panel sheet (75dvh, or nearly all when tall). */
@@ -209,8 +233,6 @@
 
 	let board = $state<ReturnType<typeof Board>>();
 	let panel = $state<ReturnType<typeof InspirationPanel>>();
-	/** Phone: the panel sheet at (nearly) full height. */
-	let sheetTall = $state(false);
 
 	function select(id: string | null, opts: { focus?: boolean } = {}) {
 		selectedId = id;
@@ -235,10 +257,10 @@
 	}
 
 	function step(dir: -1 | 1) {
-		if (selIndex < 0) return;
-		const next = filtered[selIndex + dir];
+		if (navPos < 0) return;
+		const next = navIds[navPos + dir];
 		if (!next) return;
-		select(next.id);
+		select(next);
 	}
 
 	// ---------------------------------------------------------------- Toasts
@@ -860,8 +882,27 @@
 						<button type="button" class="btn" onclick={() => (level = '')}>{t('home.allLevels')}</button>
 					</div>
 				</div>
-			{:else if matches && matches.size === 0}
-				<p class="nomatch" style:--inset="{rightInset}px">{t('map.noMatch', { query: search.trim() })}</p>
+			{/if}
+			{#if results && filtered.length}
+				<!-- One result set for search, search by meaning and a highlighted tag: count, step, clear. -->
+				<div class="results" style:--inset="{rightInset}px" role="status">
+					{#if results.length === 0}
+						<span class="rtext">{search.trim() ? t('map.noMatch', { query: search.trim() }) : t('map.resultsNone')}</span>
+					{:else}
+						<button type="button" class="rbtn" aria-label={t('map.prevResult')} title={t('map.prevResult')} onclick={() => stepResult(-1)}>
+							<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3.5 5.5 8l4.5 4.5" /></svg>
+						</button>
+						<span class="rtext">
+							{resultPos >= 0
+								? t('map.resultAt', { n: resultPos + 1, total: results.length })
+								: t('map.results', { n: results.length, total: filtered.length })}
+						</span>
+						<button type="button" class="rbtn" aria-label={t('map.nextResult')} title={t('map.nextResult')} onclick={() => stepResult(1)}>
+							<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" /></svg>
+						</button>
+					{/if}
+					<button type="button" class="rclear" onclick={clearSearch}>{t('map.clearSearch')}</button>
+				</div>
 			{/if}
 
 			{#if !boardEmpty}
@@ -903,8 +944,8 @@
 					oncopied={onCopied}
 					ondeleted={onDeleted}
 					onclose={() => select(null)}
-					onprev={selIndex > 0 ? () => step(-1) : undefined}
-					onnext={selIndex >= 0 && selIndex < filtered.length - 1 ? () => step(1) : undefined}
+					onprev={navPos > 0 ? () => step(-1) : undefined}
+					onnext={navPos >= 0 && navPos < navIds.length - 1 ? () => step(1) : undefined}
 					onexpand={() => openView(selected?.id ?? null)}
 					onpick={pickSimilar}
 				/>
@@ -1067,20 +1108,75 @@
 			0 0 0 1px var(--line);
 		max-width: none;
 	}
-	.nomatch {
+	.results {
 		position: absolute;
-		top: 14px;
+		top: 12px;
 		left: calc((100% - var(--inset, 0px)) / 2);
 		transform: translateX(-50%);
-		margin: 0;
-		padding: 6px 14px;
+		z-index: 6;
+		display: flex;
+		align-items: center;
+		gap: 2px;
+		max-width: calc(100% - var(--inset, 0px) - 24px);
+		padding: 3px 4px 3px 6px;
 		border-radius: var(--r-pill);
 		background: var(--raised);
-		box-shadow: 0 0 0 1px var(--line);
+		box-shadow:
+			0 12px 32px -12px rgb(0 0 0 / 0.3),
+			0 0 0 1px var(--line);
 		font-size: 13px;
-		color: var(--muted);
+		color: var(--text);
 		white-space: nowrap;
-		pointer-events: none;
+		animation: results-in 0.18s cubic-bezier(0.2, 0.8, 0.2, 1);
+	}
+	@keyframes results-in {
+		from {
+			opacity: 0;
+			transform: translate(-50%, -4px);
+		}
+	}
+	.rtext {
+		padding: 0 6px;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		font-variant-numeric: tabular-nums;
+	}
+	.rbtn,
+	.rclear {
+		display: grid;
+		place-items: center;
+		min-width: 32px;
+		height: 32px;
+		padding: 0 6px;
+		border: 0;
+		border-radius: var(--r-pill);
+		background: transparent;
+		color: var(--text);
+		font: inherit;
+		cursor: pointer;
+	}
+	.rbtn:hover,
+	.rclear:hover {
+		background: var(--sunk);
+	}
+	.rbtn svg {
+		width: 14px;
+		height: 14px;
+		fill: none;
+		stroke: currentColor;
+		stroke-width: 1.6;
+		stroke-linecap: round;
+		stroke-linejoin: round;
+	}
+	.rclear {
+		padding: 0 12px;
+		color: var(--accent);
+		font-weight: 600;
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.results {
+			animation: none;
+		}
 	}
 	.file {
 		position: fixed;

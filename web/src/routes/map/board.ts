@@ -412,3 +412,24 @@ export function sameLayout(old: Map<string, Pick<CardNode, 'zone'>>, list: Inspi
 	}
 	return true;
 }
+
+/**
+ * The images a search and a highlighted tag leave, in the order to step through them: best first for
+ * a search by meaning (`ranked`), board order otherwise. Null when neither narrows the view.
+ */
+export function resultIds(
+	view: Pick<Inspiration, 'id' | 'tags'>[],
+	o: { matches: Set<string> | null; ranked: string[] | null; tag: string | null }
+): string[] | null {
+	if (o.matches === null && o.tag === null) return null;
+	const ok = (i: Pick<Inspiration, 'id' | 'tags'>) =>
+		(o.matches === null || o.matches.has(i.id)) && (o.tag === null || (i.tags ?? []).includes(o.tag));
+	if (o.ranked && o.matches) {
+		const by = new Map(view.map((i) => [i.id, i]));
+		return o.ranked.filter((id) => {
+			const i = by.get(id);
+			return !!i && ok(i);
+		});
+	}
+	return view.filter(ok).map((i) => i.id);
+}

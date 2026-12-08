@@ -1155,6 +1155,8 @@
 		const p = (v: number) => `${(Number.isFinite(v) ? v : 0) * 100}%`;
 		return `left:${p((r.x - c.x) / c.w)};top:${p((r.y - c.y) / c.h)};width:${p(r.w / c.w)};height:${p(r.h / c.h)}`;
 	};
+	/** A zone with no card a search finds fades with its cards. */
+	const zoneHasMatch = (tag: string) => !!members.get(tag)?.some((n) => matches?.has(n.item.id));
 	const faded = (i: Inspiration) =>
 		(matches !== null && !matches.has(i.id)) || (highlight !== null && !(i.tags ?? []).includes(highlight));
 	const alt = (i: Inspiration) => (i.note ? i.note.slice(0, 80) : t('board.altNoNote'));
@@ -1189,7 +1191,7 @@
 			{@const c = colors.get(z.tag)}
 			<div
 				class="zone"
-				class:dim={highlight !== null && highlight !== z.tag}
+				class:dim={(highlight !== null && highlight !== z.tag) || (matches !== null && !zoneHasMatch(z.tag))}
 				class:hl={highlight === z.tag}
 				class:target={dropZone === z.tag}
 				style:--zl={c?.light}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ZONE_GAP, fitView, gapBetween, layoutTargets, sameLayout, separateFrom, viewerList, zoneBox, type CardNode, type Rect } from '../src/routes/map/board';
+import { ZONE_GAP, fitView, gapBetween, layoutTargets, resultIds, sameLayout, separateFrom, viewerList, zoneBox, type CardNode, type Rect } from '../src/routes/map/board';
 import type { Inspiration } from '../src/lib/types';
 
 const overlaps = (a: Rect, b: Rect, gap = ZONE_GAP) =>
@@ -181,5 +181,31 @@ describe('fitView', () => {
 	it('starts at the left of a board wider than the screen', () => {
 		const v = fitView({ minX: -3000, minY: -10, maxX: 3000, maxY: 10 }, 400, 800, { ...opts, margin: 16 });
 		expect(v.x + -3000 * v.k).toBeCloseTo(16, 6);
+	});
+});
+
+describe('resultIds (what a search and a highlighted tag leave, in stepping order)', () => {
+	const row = (id: string, tags: string[] = []) => ({ id, tags }) as unknown as Inspiration;
+	const view = [row('a', ['wood']), row('b', ['stone']), row('c', ['wood', 'light']), row('d')];
+
+	it('is null when nothing narrows the view', () => {
+		expect(resultIds(view, { matches: null, ranked: null, tag: null })).toBeNull();
+	});
+
+	it('keeps board order for a text search', () => {
+		expect(resultIds(view, { matches: new Set(['c', 'a']), ranked: null, tag: null })).toEqual(['a', 'c']);
+	});
+
+	it('keeps the best-first order of a search by meaning, only for images in view', () => {
+		expect(resultIds(view, { matches: new Set(['c', 'a']), ranked: ['x', 'c', 'a'], tag: null })).toEqual(['c', 'a']);
+	});
+
+	it('combines a search with a highlighted tag (any tag of the image)', () => {
+		expect(resultIds(view, { matches: new Set(['a', 'b', 'c']), ranked: null, tag: 'wood' })).toEqual(['a', 'c']);
+		expect(resultIds(view, { matches: null, ranked: null, tag: 'light' })).toEqual(['c']);
+	});
+
+	it('an empty answer is an empty list, not null', () => {
+		expect(resultIds(view, { matches: new Set(), ranked: null, tag: null })).toEqual([]);
 	});
 });
