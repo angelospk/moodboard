@@ -814,7 +814,7 @@
 				onselect={(id) => (uploading.has(id) ? toast(t('map.stillUploading')) : select(id))}
 				onexpand={(id) => (uploading.has(id) ? toast(t('map.stillUploading')) : openView(id))}
 				onbackground={() => {
-					if (selectedId) select(null);
+					if (selectedId) void (panel ? panel.close() : select(null));
 				}}
 				oncontext={onContext}
 				onfiles={(files, spot) => void addFiles(files, spot)}
