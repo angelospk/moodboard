@@ -123,6 +123,29 @@ func TestSearchRanksByMeaningAndStaysInScope(t *testing.T) {
 	}
 }
 
+// A query returns only the images that stand out from the rest of the library, not a fixed number:
+// a full list of 24 filled the rest with images that have nothing to do with the query.
+func TestSearchKeepsOnlyImagesThatStandOut(t *testing.T) {
+	s := newSem(t, mb.EmbedConfig{})
+	for range 6 {
+		s.e.uploadImage(s.aTok, map[string]string{"user_id": s.alice, "project_id": s.p1}, solid(16, 16, blue))
+	}
+	s.e.settle(s.emb)
+	q := url.QueryEscape("a red sofa")
+
+	if got := s.e.hits(s.aTok, "/api/mb/search?q="+q, 200).ids(); len(got) != 2 || got[0] != s.red || got[1] != s.orange {
+		t.Fatalf("want only red and orange out of ten, got %v", got)
+	}
+	// Inside a project the cut is the same: the project's own blue images do not join.
+	if got := s.e.hits(s.aTok, "/api/mb/search?project="+s.p1+"&q="+q, 200).ids(); len(got) != 2 {
+		t.Fatalf("project search: want red and orange, got %v", got)
+	}
+	// Nothing in P2 stands out for red: its best image still comes back, alone.
+	if got := s.e.hits(s.aTok, "/api/mb/search?project="+s.p2+"&q="+q, 200).ids(); len(got) != 1 || got[0] != s.green {
+		t.Fatalf("P2 search: want only green, got %v", got)
+	}
+}
+
 func TestSearchRefusals(t *testing.T) {
 	s := newSem(t, mb.EmbedConfig{})
 	p3 := s.e.record("projects", map[string]any{"user_id": s.bob, "name": "Bobs"}).Id

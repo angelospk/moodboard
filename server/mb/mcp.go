@@ -125,7 +125,7 @@ func NewMCPServer(app core.App, user *core.Record) *mcp.Server {
 		})
 
 	mcp.AddTool(s, &mcp.Tool{Name: "semantic_search", Title: "Search by meaning", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: ptr(true)},
-		Description: "Find saved inspirations by what they look like, not by their words: \"warm minimal living room\", \"rough concrete\". Best match first, each with a score (about 0.3 to 1). Works only for a user who agreed to embeddings in the web app, and once their images are analysed. Costs one model call. Use search_inspirations for exact words in notes and titles."},
+		Description: "Find saved inspirations by what they look like, not by their words: \"warm minimal living room\", \"rough concrete\". Best match first, only the images that stand out (often fewer than the limit, at least one), each with a score (about 0.3 to 1). Works only for a user who agreed to embeddings in the web app, and once their images are analysed. Costs one model call. Use search_inspirations for exact words in notes and titles."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, a semanticArgs) (*mcp.CallToolResult, any, error) {
 			if q := strings.TrimSpace(a.Query); q == "" || utf8.RuneCountInString(q) > 500 {
 				return nil, nil, errors.New("query must be 1..500 characters")
