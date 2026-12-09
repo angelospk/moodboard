@@ -7,6 +7,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -317,7 +318,7 @@ func kmeans(z [][]float64, k int) []int {
 			assign[i] = -1
 		}
 		for it := 0; it < conceptIters; it++ {
-			changed := false
+			prev := append([]int(nil), assign...)
 			for i := range z {
 				bc, bs := 0, math.Inf(-1)
 				for c := range cent {
@@ -325,9 +326,7 @@ func kmeans(z [][]float64, k int) []int {
 						bc, bs = c, s
 					}
 				}
-				if assign[i] != bc {
-					assign[i], changed = bc, true
-				}
+				assign[i] = bc
 			}
 			counts := make([]int, k)
 			for _, c := range assign {
@@ -347,7 +346,7 @@ func kmeans(z [][]float64, k int) []int {
 				}
 				if wi >= 0 {
 					counts[assign[wi]]--
-					assign[wi], counts[c], changed = c, 1, true
+					assign[wi], counts[c] = c, 1
 				}
 			}
 			sums := make([][]float64, k)
@@ -365,7 +364,7 @@ func kmeans(z [][]float64, k int) []int {
 					cent[c] = sums[c]
 				}
 			}
-			if !changed {
+			if slices.Equal(prev, assign) { // compared after the repair: identical images converge too
 				break
 			}
 		}

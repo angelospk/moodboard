@@ -2,10 +2,10 @@ package mb_test
 
 import (
 	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"fmt"
 	"image/color"
+	"net/http"
+	"net/http/httptest"
 	"sort"
 	"strings"
 	"sync"

@@ -3,8 +3,8 @@ package mb_test
 import (
 	"bytes"
 	"image"
-	"image/png"
 	"image/color"
+	"image/png"
 	"math"
 	"testing"
 

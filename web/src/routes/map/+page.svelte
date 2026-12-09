@@ -279,6 +279,7 @@
 	/** Load the groups (instant), then name the ones without a name (one model call). */
 	async function loadConcepts() {
 		const run = ++conceptRun;
+		if (!conceptKey) return; // the mode was closed meanwhile
 		const scope = project === 'all' ? '' : project;
 		const k = clampK(conceptK, inProject.length);
 		if (!concepts) conceptStatus = 'loading';
@@ -391,7 +392,8 @@
 		}
 		try {
 			await setGroupWith(data.pb, item.id, g.anchor);
-			setItem({ ...item, group_with: g.anchor });
+			const now = () => items.find((i) => i.id === item.id) ?? item; // keep edits made meanwhile
+			setItem({ ...now(), group_with: g.anchor });
 			const label = cview?.label.get(key) || g.name;
 			toast(
 				{
@@ -399,10 +401,13 @@
 					action: {
 						label: t('map.undo'),
 						run: () =>
-							void setGroupWith(data.pb, item.id, prev).then(() => {
-								setItem({ ...item, group_with: prev });
-								void loadConcepts();
-							})
+							void setGroupWith(data.pb, item.id, prev).then(
+								() => {
+									setItem({ ...now(), group_with: prev });
+									void loadConcepts();
+								},
+								() => toast({ text: t('concepts.moveFailed'), tone: 'error' }, 6000)
+							)
 					}
 				},
 				5000
