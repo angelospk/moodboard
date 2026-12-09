@@ -34,6 +34,20 @@
 	import BoardHeader from './BoardHeader.svelte';
 	import TagChips from './TagChips.svelte';
 	import Dock from './Dock.svelte';
+	import ConceptBar, { type ConceptStatus } from './ConceptBar.svelte';
+	import {
+		clampK,
+		conceptView,
+		getConcepts,
+		K_MIN,
+		loadConceptPrefs,
+		nameConcepts,
+		namingProgress,
+		renamed,
+		saveConceptPrefs,
+		setGroupWith,
+		type ConceptsAnswer
+	} from '#lib/concepts.js';
 	import ContextMenu, { type MenuItem } from './ContextMenu.svelte';
 	import Toasts, { type Toast } from './Toasts.svelte';
 	import Icon from './Icon.svelte';
@@ -195,6 +209,188 @@
 		highlight = highlight === tag ? null : tag;
 	}
 
+	// ------------------------------------------------------- Concept groups
+
+	// The zones can show groups of images that look alike instead of tags. The groups come at once
+	// (stored vectors, no model call); their names follow from one model call, only for groups with no
+	// name yet. Meanwhile the board shows the groups with the most common tag as a stand-in name.
+	const canConcepts = $derived(smart.embed && project !== 'none' && !!data.userId);
+	let conceptsOn = $state(false);
+	let conceptK = $state(6);
+	let concepts = $state.raw<ConceptsAnswer | null>(null);
+	let conceptStatus = $state<ConceptStatus>('loading');
+	let namingSince = $state<number | null>(null);
+	let namingShare = $state(0);
+	let freshZones = $state.raw<Set<string>>(new Set());
+	let prevLabels: Map<string, string> | null = null;
+	let conceptRun = 0;
+	let freshTimer: ReturnType<typeof setTimeout> | undefined;
+	let namedTimer: ReturnType<typeof setTimeout> | undefined;
+
+	/** Groups need about two images each; the slider stops there. */
+	const conceptMax = $derived(clampK(Infinity, inProject.length));
+	const cview = $derived(conceptsOn && canConcepts && concepts?.enabled ? conceptView(concepts, items) : null);
+	/** Concept zones: grouped images in group order, best fit first; the rest float after them. */
+	const boardItems = $derived(
+		cview ? [...filtered].sort((a, b) => (cview.rank.get(a.id) ?? 1e9) - (cview.rank.get(b.id) ?? 1e9)) : filtered
+	);
+	const conceptZoneOf = $derived(cview ? (i: Inspiration) => cview.zoneOf.get(i.id) ?? null : undefined);
+	const boardColors = $derived(cview ? zoneColors([...cview.label.keys()]) : colors);
+
+	// Each map remembers its own choice.
+	$effect(() => {
+		const p = project;
+		untrack(() => {
+			const pref = loadConceptPrefs(p);
+			conceptsOn = pref.on;
+			conceptK = pref.k;
+			concepts = null;
+			prevLabels = null;
+		});
+	});
+
+	function setConcepts(on: boolean, k = conceptK) {
+		conceptsOn = on;
+		conceptK = k;
+		saveConceptPrefs(project, { on, k });
+	}
+
+	async function toggleConcepts() {
+		if (!conceptsOn && !(await needSmart('embed'))) return;
+		setConcepts(!conceptsOn);
+	}
+
+	function applyConcepts(a: ConceptsAnswer) {
+		concepts = a;
+		const v = conceptView(a, items);
+		const changed = renamed(prevLabels, v.label);
+		prevLabels = v.label;
+		if (changed.size) {
+			freshZones = changed;
+			clearTimeout(freshTimer);
+			freshTimer = setTimeout(() => (freshZones = new Set()), 1800);
+		}
+	}
+
+	/** Load the groups (instant), then name the ones without a name (one model call). */
+	async function loadConcepts() {
+		const run = ++conceptRun;
+		const scope = project === 'all' ? '' : project;
+		const k = clampK(conceptK, inProject.length);
+		if (!concepts) conceptStatus = 'loading';
+		try {
+			const a = await getConcepts(data.pb, scope, k);
+			if (run !== conceptRun) return;
+			if (!a.enabled) {
+				setConcepts(false);
+				toast(t('concepts.off'));
+				return;
+			}
+			applyConcepts(a);
+			if (!a.groups.length) {
+				conceptStatus = 'few';
+				return;
+			}
+			if (!a.ai || a.groups.every((g) => g.name)) {
+				conceptStatus = 'ready';
+				return;
+			}
+			conceptStatus = 'naming';
+			namingSince = performance.now();
+			const named = await nameConcepts(data.pb, scope, k);
+			if (run !== conceptRun) return;
+			applyConcepts(named);
+			conceptStatus = 'named';
+			clearTimeout(namedTimer);
+			namedTimer = setTimeout(() => {
+				if (run === conceptRun) conceptStatus = 'ready';
+			}, 2600);
+		} catch (e) {
+			if (run !== conceptRun) return;
+			const naming = conceptStatus === 'naming';
+			conceptStatus = concepts?.groups.length ? 'ready' : 'error';
+			if (naming)
+				toast({ text: e instanceof SmartSearchError && e.kind === 'limit' ? t('concepts.limit') : t('concepts.nameFailed'), tone: 'error' }, 6000);
+		} finally {
+			if (run === conceptRun) namingSince = null;
+		}
+	}
+
+	// The naming bar fills while the model works.
+	$effect(() => {
+		const since = namingSince;
+		if (since === null) {
+			namingShare = 0;
+			return;
+		}
+		const tick = () => (namingShare = namingProgress(performance.now() - since));
+		tick();
+		const id = setInterval(tick, 250);
+		return () => clearInterval(id);
+	});
+
+	// New images, another map or another number of groups: group again. A note or tag edit does not.
+	const conceptKey = $derived(
+		conceptsOn && canConcepts ? `${project}|${clampK(conceptK, inProject.length)}|${inProject.map((i) => i.id).join(',')}` : ''
+	);
+	$effect(() => {
+		if (!conceptKey) {
+			conceptRun++;
+			namingSince = null;
+			return;
+		}
+		untrack(() => void loadConcepts());
+	});
+
+	/** A card dropped on another concept zone stays with that group (by its anchor image). */
+	async function moveToGroup(item: Inspiration, key: string, from: From) {
+		const g = concepts?.groups.find((x) => x.key === key);
+		if (!g || g.anchor === item.id) {
+			board?.restore(item.id, from);
+			return;
+		}
+		if (uploading.has(item.id)) {
+			board?.restore(item.id, from);
+			toast(t('map.stillUploading'));
+			return;
+		}
+		const prev = item.group_with ?? '';
+		// The card flows into the group's place at once; the server's groups follow.
+		board?.restore(item.id, {});
+		if (concepts) {
+			const member = { id: item.id, fit: 0, weak: false, pinned: true };
+			applyConcepts({
+				...concepts,
+				groups: concepts.groups.map((x) => ({
+					...x,
+					members: x.key === key ? [...x.members.filter((m) => m.id !== item.id), member] : x.members.filter((m) => m.id !== item.id)
+				}))
+			});
+		}
+		try {
+			await setGroupWith(data.pb, item.id, g.anchor);
+			setItem({ ...item, group_with: g.anchor });
+			const label = cview?.label.get(key) || g.name;
+			toast(
+				{
+					text: t('concepts.moved', { name: label }),
+					action: {
+						label: t('map.undo'),
+						run: () =>
+							void setGroupWith(data.pb, item.id, prev).then(() => {
+								setItem({ ...item, group_with: prev });
+								void loadConcepts();
+							})
+					}
+				},
+				5000
+			);
+		} catch {
+			toast({ text: t('concepts.moveFailed'), tone: 'error' }, 6000);
+		}
+		void loadConcepts();
+	}
+
 	// ------------------------------------------------------------ Selection
 
 	let selectedId = $state<string | null>(null);
@@ -330,11 +526,12 @@
 		}
 		// A new image must be visible where it lands: clear what would hide or fade it.
 		search = '';
-		if (highlight && highlight !== spot.zone) highlight = null;
+		const zoneTag = cview ? null : spot.zone; // a concept zone is a group, not a tag
+		if (highlight && highlight !== zoneTag) highlight = null;
 		// A retry keeps the first try's ids (a save the server stored but could not confirm is not made
 		// twice), places, project and level.
 		const projectId = retry ? retry.projectId : newProjectId;
-		const tags = spot.zone ? [spot.zone] : [];
+		const tags = zoneTag ? [zoneTag] : [];
 		const lvl = retry ? retry.level : level || null;
 		const cols = Math.ceil(Math.sqrt(files.length));
 		const queue: { id: string; file: File }[] = [];
@@ -358,7 +555,7 @@
 			spots.set(id, { x, y });
 			const row: Inspiration = {
 				id, project_id: projectId, image_path: '', source_url: null, source_title: null, source_project: null, image_url: null,
-				crop: null, note: '', tags, level: lvl, regions: [], suggestion: null, colors: [], created_at: now, updated_at: now
+				crop: null, note: '', tags, level: lvl, regions: [], suggestion: null, colors: [], group_with: '', created_at: now, updated_at: now
 			};
 			pendingRows.set(id, row);
 			items = [row, ...items];
@@ -749,6 +946,7 @@
 		if (e.code === 'KeyN') pickFiles(null);
 		else if (e.code === 'KeyF') board?.fit();
 		else if (e.code === 'KeyL') void layoutAgain();
+		else if (e.code === 'KeyG' && canConcepts) void toggleConcepts();
 		// Space on a focused control (a result arrow, Retry, Undo) presses that control, as everywhere else.
 		else if (e.code === 'Space' && selected && !uploading.has(selected.id) && !t?.closest('button:not(.node), a[href], input, select, summary, label')) openView(selected.id);
 		else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && selected && t?.getAttribute('type') !== 'range') {
@@ -885,17 +1083,23 @@
 			<Board
 				bind:this={board}
 				pb={data.pb}
-				items={filtered}
+				items={boardItems}
 				{urlOf}
-				{colors}
+				colors={boardColors}
 				{size}
 				{notesOn}
 				selectedId={panelOpen ? selectedId : null}
 				{highlight}
 				{matches}
-				scope={data.positionsScope}
-				seed={data.positions}
-				canSave={!!data.userId}
+				scope={cview ? `${data.positionsScope}#concepts` : data.positionsScope}
+				seed={cview ? {} : data.positions}
+				canSave={!cview && !!data.userId}
+				zoneOf={conceptZoneOf}
+				zoneLabels={cview?.label ?? null}
+				zoneTitles={cview?.why ?? null}
+				provisional={cview?.provisional}
+				fresh={freshZones}
+				weak={cview?.weak}
 				{rightInset}
 				{bottomInset}
 				{uploading}
@@ -907,7 +1111,7 @@
 				oncontext={onContext}
 				onfiles={(files, spot) => void addFiles(files, spot)}
 				onpick={(spot) => pickFiles(spot)}
-				onrezone={(item, tag, from) => void rezone(item, tag, from)}
+				onrezone={(item, zone, from) => void (cview ? moveToGroup(item, zone, from) : rezone(item, zone, from))}
 				ontoast={(msg) => toast({ text: msg, tone: 'error' }, 5000)}
 			/>
 
@@ -976,6 +1180,24 @@
 					onadd={() => pickFiles(null)}
 					onfit={() => board?.fit()}
 					onlayout={() => void layoutAgain()}
+					{conceptsOn}
+					{canConcepts}
+					onconcepts={() => void toggleConcepts()}
+				/>
+			{/if}
+			{#if conceptsOn && canConcepts && !boardEmpty}
+				<ConceptBar
+					k={clampK(conceptK, inProject.length)}
+					min={K_MIN}
+					max={conceptMax}
+					status={conceptStatus}
+					groups={concepts?.groups.length ?? 0}
+					unplaced={concepts?.unplaced.length ?? 0}
+					progress={namingShare}
+					inset={rightInset}
+					low={!!results && filtered.length > 0}
+					oncommit={(k) => setConcepts(true, k)}
+					onclose={() => setConcepts(false)}
 				/>
 			{/if}
 			<Toasts {toasts} inset={rightInset} ondismiss={dismiss} />

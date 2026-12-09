@@ -70,6 +70,7 @@ export function toInspiration(r: RecordModel): Inspiration {
 		regions: Array.isArray(r.regions) ? r.regions : [],
 		suggestion: toSuggestion(r.suggestion),
 		colors: toColors(r.colors),
+		group_with: r.group_with ?? '',
 		created_at: r.created_at,
 		updated_at: r.updated_at
 	};

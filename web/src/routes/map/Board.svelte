@@ -75,6 +75,18 @@
 		/** A card was dropped inside another zone; `from` is where it was before the drag. */
 		onrezone: (item: Inspiration, tag: string, from: Placement) => void;
 		ontoast: (msg: string) => void;
+		/** The zone of a card; by default its first tag. Concept groups pass the group key. */
+		zoneOf?: (item: Inspiration) => string | null;
+		/** Shown label per zone key, when it is not the key itself (concept groups). */
+		zoneLabels?: Map<string, string> | null;
+		/** Tooltip per zone key. */
+		zoneTitles?: Map<string, string> | null;
+		/** Zones whose label is a stand-in until the real name comes. */
+		provisional?: Set<string>;
+		/** Zones whose label just changed: a short highlight shows what is new. */
+		fresh?: Set<string>;
+		/** Cards that fit their zone only loosely: drawn faint. */
+		weak?: Set<string>;
 	}
 
 	let {
@@ -100,7 +112,13 @@
 		onfiles,
 		onpick,
 		onrezone,
-		ontoast
+		ontoast,
+		zoneOf = (i: Inspiration) => i.tags?.[0] ?? null,
+		zoneLabels = null,
+		zoneTitles = null,
+		provisional = new Set<string>(),
+		fresh = new Set<string>(),
+		weak = new Set<string>()
 	}: Props = $props();
 
 	const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
@@ -299,7 +317,7 @@
 
 		const old = byId;
 		// Only row content changed (a save's answer, a live echo): keep the cards still.
-		const settled = !fresh && sameLayout(old, list);
+		const settled = !fresh && sameLayout(old, list, zoneOf);
 		const next: CardNode[] = list.map((item) => {
 			const id = `i:${item.id}`;
 			const prev = old.get(id);
@@ -307,7 +325,7 @@
 			return {
 				id,
 				item,
-				zone: item.tags?.[0] ?? null,
+				zone: zoneOf(item),
 				w: prev?.w ?? size,
 				h: prev?.h ?? knownBaseH(item) ?? estimateH(),
 				baseH: prev?.baseH ?? knownBaseH(item),
@@ -548,6 +566,7 @@
 	$effect(() => {
 		const list = items;
 		const sc = scope;
+		void zoneOf; // new groups re-zone the cards
 		untrack(() => rebuild(list, sc));
 	});
 
@@ -1175,6 +1194,9 @@
 	};
 	/** A zone with no card a search finds fades with its cards. */
 	const zoneHasMatch = (tag: string) => !!members.get(tag)?.some((n) => matches?.has(n.item.id));
+	/** A tag zone is its tag; a concept zone shows a tag when one of its cards has it. */
+	const zoneHasTag = (zone: string, tag: string) =>
+		zoneLabels ? !!members.get(zone)?.some((n) => (n.item.tags ?? []).includes(tag)) : zone === tag;
 	const faded = (i: Inspiration) =>
 		(matches !== null && !matches.has(i.id)) || (highlight !== null && !(i.tags ?? []).includes(highlight));
 	/** A card a search or a highlighted tag finds: it gets a ring, so the results lead, not the fading. */
@@ -1211,8 +1233,9 @@
 			{@const c = colors.get(z.tag)}
 			<div
 				class="zone"
-				class:dim={(highlight !== null && highlight !== z.tag) || (matches !== null && !zoneHasMatch(z.tag))}
-				class:hl={highlight === z.tag}
+				class:dim={(highlight !== null && !zoneHasTag(z.tag, highlight)) || (matches !== null && !zoneHasMatch(z.tag))}
+				class:hl={!zoneLabels && highlight === z.tag}
+				class:fresh={fresh.has(z.tag)}
 				class:target={dropZone === z.tag}
 				style:--zl={c?.light}
 				style:--zd={c?.dark}
@@ -1227,7 +1250,9 @@
 					onpointerup={zoneUp}
 					onpointercancel={zoneUp}
 				>
-					<span class="zlabel">{z.tag}<span class="zcount">&nbsp;·&nbsp;{z.count}</span></span>
+					<span class="zlabel" class:provisional={provisional.has(z.tag)} title={zoneTitles?.get(z.tag) || undefined}
+						>{zoneLabels ? zoneLabels.get(z.tag) || '…' : z.tag}<span class="zcount">&nbsp;·&nbsp;{z.count}</span></span
+					>
 				</div>
 			</div>
 		{/each}
@@ -1243,6 +1268,7 @@
 				class:sel={selectedId === item.id}
 				class:fade={faded(item)}
 				class:hit={hit(item)}
+				class:weak={weak.has(item.id)}
 				class:uploading={uploading.has(item.id)}
 				aria-busy={uploading.has(item.id)}
 				data-id={n.id}
@@ -1434,6 +1460,56 @@
 		font-weight: 500;
 		font-variant-numeric: tabular-nums;
 		opacity: 0.75;
+	}
+	/* A stand-in label (the most common tag) until the group has its name. */
+	.zlabel.provisional {
+		font-style: italic;
+		font-weight: 500;
+		opacity: 0.6;
+	}
+	/* A zone whose name just arrived: a short glow on the rect and a pop on the label. */
+	.zone.fresh {
+		animation: zfresh 1.6s cubic-bezier(0.2, 0.8, 0.2, 1);
+	}
+	.zone.fresh .zlabel {
+		display: inline-block;
+		transform-origin: left center;
+		animation: zpop 0.7s cubic-bezier(0.3, 1.6, 0.5, 1);
+	}
+	@keyframes zfresh {
+		0%,
+		35% {
+			background: color-mix(in srgb, var(--z) 22%, transparent);
+			border-color: var(--z);
+			box-shadow: 0 0 0 4px color-mix(in srgb, var(--z) 25%, transparent);
+		}
+	}
+	@keyframes zpop {
+		0% {
+			transform: scale(0.85);
+			opacity: 0;
+		}
+		60% {
+			transform: scale(1.08);
+			opacity: 1;
+		}
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.zone.fresh,
+		.zone.fresh .zlabel {
+			animation: none;
+		}
+		.zone.fresh {
+			border-color: var(--z);
+		}
+	}
+	/* Fits its group only loosely: faint, and last in the group. */
+	.node.weak {
+		opacity: 0.55;
+	}
+	.node.weak .card {
+		outline: 1.5px dashed color-mix(in srgb, var(--text) 30%, transparent);
+		outline-offset: 2px;
 	}
 
 	/* ------------------------------------------------------------ cards */

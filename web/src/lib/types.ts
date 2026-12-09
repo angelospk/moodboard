@@ -58,6 +58,8 @@ export interface Inspiration {
 	suggestion: Suggestion | null;
 	/** Dominant colors as #rrggbb, most common first (the server computes them). */
 	colors: string[];
+	/** Another image of the user this one stays grouped with on the concept map ('' = none). */
+	group_with: string;
 	created_at: string;
 	updated_at: string;
 }

@@ -15,8 +15,25 @@
 		onadd: () => void;
 		onfit: () => void;
 		onlayout: () => void;
+		/** Concept zones: shown when the user has image analysis on. */
+		conceptsOn?: boolean;
+		canConcepts?: boolean;
+		onconcepts?: () => void;
 	}
-	let { notesOn = $bindable(), size = $bindable(), min, max, hint, inset, onadd, onfit, onlayout }: Props = $props();
+	let {
+		notesOn = $bindable(),
+		size = $bindable(),
+		min,
+		max,
+		hint,
+		inset,
+		onadd,
+		onfit,
+		onlayout,
+		conceptsOn = false,
+		canConcepts = false,
+		onconcepts
+	}: Props = $props();
 </script>
 
 <div class="dockwrap" style:--inset="{inset}px">
@@ -55,6 +72,21 @@
 			<Icon name="layout" />
 			<span class="tip" aria-hidden="true">{t('dock.autoLayout')} <kbd class="kbd">L</kbd></span>
 		</button>
+		{#if canConcepts && onconcepts}
+			<button
+				type="button"
+				class="dbtn"
+				class:on={conceptsOn}
+				aria-pressed={conceptsOn}
+				aria-label={t('concepts.toggle')}
+				aria-keyshortcuts="G"
+				onclick={onconcepts}
+			>
+				<Icon name="groups" />
+				<span class="lbl">{t('concepts.toggle')}</span>
+				<span class="tip" aria-hidden="true">{conceptsOn ? t('concepts.tipOff') : t('concepts.tipOn')} <kbd class="kbd">G</kbd></span>
+			</button>
+		{/if}
 		<Appearance />
 	</div>
 	{#if hint}<p class="hint">{hint}</p>{/if}

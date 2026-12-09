@@ -404,11 +404,15 @@ export function viewerList(items: Inspiration[], tag: string | null): Inspiratio
 
 /** True when the new rows put the same cards in the same zones: only their content changed, so
  *  the layout needs no new simulation run. */
-export function sameLayout(old: Map<string, Pick<CardNode, 'zone'>>, list: Inspiration[]): boolean {
+export function sameLayout(
+	old: Map<string, Pick<CardNode, 'zone'>>,
+	list: Inspiration[],
+	zoneOf: (i: Inspiration) => string | null = (i) => i.tags?.[0] ?? null
+): boolean {
 	if (old.size !== list.length) return false;
 	for (const item of list) {
 		const prev = old.get(`i:${item.id}`);
-		if (!prev || prev.zone !== (item.tags?.[0] ?? null)) return false;
+		if (!prev || prev.zone !== zoneOf(item)) return false;
 	}
 	return true;
 }
