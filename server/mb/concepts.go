@@ -566,6 +566,10 @@ func handleConceptsName(e *core.RequestEvent) error {
 	}
 	parts = append([]any{map[string]any{"text": conceptsPrompt(e.Request, len(named), used)}}, parts...)
 
+	// Reading the thumbnails takes a while: ask for the consent again just before the upload.
+	if user, err = e.App.FindRecordById("users", e.Auth.Id); err != nil || !(user.GetBool("ai_enabled") || user.GetBool("embed_enabled")) {
+		return e.Error(http.StatusForbidden, "AI is off", nil)
+	}
 	if !l.take(e.Auth.Id) {
 		return e.Error(http.StatusTooManyRequests, "daily limit reached", nil)
 	}

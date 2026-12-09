@@ -329,6 +329,13 @@
 		}
 	}
 
+	// Leaving the map: no late retry or naming answer acts on it.
+	$effect(() => () => {
+		clearTimeout(unplacedTimer);
+		clearTimeout(namedTimer);
+		conceptRun++;
+	});
+
 	// The naming bar fills while the model works.
 	$effect(() => {
 		const since = namingSince;
