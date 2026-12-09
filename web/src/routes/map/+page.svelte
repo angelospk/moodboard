@@ -39,6 +39,7 @@
 		clampK,
 		conceptView,
 		getConcepts,
+		K_MAX,
 		K_MIN,
 		loadConceptPrefs,
 		nameConcepts,
@@ -226,9 +227,12 @@
 	let conceptRun = 0;
 	let freshTimer: ReturnType<typeof setTimeout> | undefined;
 	let namedTimer: ReturnType<typeof setTimeout> | undefined;
+	// Images still without a vector (just uploaded): ask again a few times while they are embedded.
+	let unplacedTimer: ReturnType<typeof setTimeout> | undefined;
+	let unplacedTries = 0;
 
 	/** Groups need about two images each; the slider stops there. */
-	const conceptMax = $derived(clampK(Infinity, inProject.length));
+	const conceptMax = $derived(clampK(K_MAX, inProject.length));
 	const cview = $derived(conceptsOn && canConcepts && concepts?.enabled ? conceptView(concepts, items) : null);
 	/** Concept zones: grouped images in group order, best fit first; the rest float after them. */
 	const boardItems = $derived(
@@ -312,7 +316,16 @@
 			if (naming)
 				toast({ text: e instanceof SmartSearchError && e.kind === 'limit' ? t('concepts.limit') : t('concepts.nameFailed'), tone: 'error' }, 6000);
 		} finally {
-			if (run === conceptRun) namingSince = null;
+			if (run === conceptRun) {
+				namingSince = null;
+				clearTimeout(unplacedTimer);
+				if (concepts?.unplaced.length && unplacedTries < 6)
+					unplacedTimer = setTimeout(() => {
+						if (run !== conceptRun) return;
+						unplacedTries++;
+						void loadConcepts();
+					}, 8000);
+			}
 		}
 	}
 
@@ -334,6 +347,8 @@
 		conceptsOn && canConcepts ? `${project}|${clampK(conceptK, inProject.length)}|${inProject.map((i) => i.id).join(',')}` : ''
 	);
 	$effect(() => {
+		clearTimeout(unplacedTimer);
+		unplacedTries = 0;
 		if (!conceptKey) {
 			conceptRun++;
 			namingSince = null;

@@ -118,7 +118,8 @@ func handleConcepts(e *core.RequestEvent) error {
 // computeConcepts groups the user's images of the project ("" = all) and reads the stored names.
 func computeConcepts(app core.App, user *core.Record, project string, k int, ai bool) (*conceptsAnswer, error) {
 	a := &conceptsAnswer{AI: ai, Groups: []conceptGroup{}, Unplaced: []string{}}
-	if embedderOf(app) == nil || !user.GetBool("embed_enabled") {
+	emb := embedderOf(app)
+	if emb == nil || !user.GetBool("embed_enabled") {
 		return a, nil
 	}
 	a.Enabled = true
@@ -139,7 +140,7 @@ func computeConcepts(app core.App, user *core.Record, project string, k int, ai 
 	var ids []string
 	var vecs [][]float32
 	pin := map[string]string{}
-	dim := 0
+	dim := emb.cfg.Dim
 	for _, r := range rows {
 		if project != "" && r.Project != project {
 			continue
@@ -147,9 +148,6 @@ func computeConcepts(app core.App, user *core.Record, project string, k int, ai 
 		var v []float32
 		if i, found := ix.byID[r.Id]; found {
 			v = ix.entries[i].vec
-		}
-		if dim == 0 {
-			dim = len(v)
 		}
 		if len(v) == 0 || len(v) != dim {
 			a.Unplaced = append(a.Unplaced, r.Id)
@@ -182,7 +180,14 @@ func computeConcepts(app core.App, user *core.Record, project string, k int, ai 
 		final, seen := id, map[string]bool{id: true}
 		for h := 0; h < conceptPinHops; h++ {
 			nxt := pin[final]
-			if _, in := pos[nxt]; nxt == "" || !in || seen[nxt] {
+			if _, in := pos[nxt]; nxt == "" || !in {
+				break
+			}
+			if seen[nxt] { // a cycle: all its images follow its smallest id
+				final = nxt
+				for c := pin[nxt]; c != nxt; c = pin[c] {
+					final = min(final, c)
+				}
 				break
 			}
 			seen[nxt] = true
@@ -498,8 +503,16 @@ func handleConceptsName(e *core.RequestEvent) error {
 	mu, _ := conceptNaming.LoadOrStore(e.Auth.Id, &sync.Mutex{})
 	mu.(*sync.Mutex).Lock()
 	defer mu.(*sync.Mutex).Unlock()
+	// The consent may have changed while this request waited for the one before it.
+	user, err := e.App.FindRecordById("users", e.Auth.Id)
+	if err != nil {
+		return e.InternalServerError("", err)
+	}
+	if !(user.GetBool("ai_enabled") || user.GetBool("embed_enabled")) {
+		return e.Error(http.StatusForbidden, "AI is off", nil)
+	}
 
-	a, err := computeConcepts(e.App, e.Auth, project, k, true)
+	a, err := computeConcepts(e.App, user, project, k, true)
 	if err != nil {
 		return e.InternalServerError("", err)
 	}
@@ -528,6 +541,9 @@ func handleConceptsName(e *core.RequestEvent) error {
 			}
 			img, err := thumbImage(e.App, r, e.Request.Context().Done())
 			if err != nil {
+				continue
+			}
+			if img, err = viewOf(img, r); err != nil {
 				continue
 			}
 			imgs = append(imgs, map[string]any{"inline_data": map[string]any{"mime_type": img.mime, "data": img.b64}})

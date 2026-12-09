@@ -275,6 +275,28 @@ func TestConceptsPinnedImageStaysWithItsAnchor(t *testing.T) {
 	}
 }
 
+func TestConceptsPinCycleKeepsBothTogether(t *testing.T) {
+	fx := conceptsSetup(t, threeNames, 100)
+	var redID, blueID string
+	for id, f := range fx.family {
+		if f == "red" && redID == "" {
+			redID = id
+		}
+		if f == "blue" && blueID == "" {
+			blueID = id
+		}
+	}
+	for _, p := range [][2]string{{redID, blueID}, {blueID, redID}} {
+		if code, out := fx.e.json("PATCH", "/api/collections/inspirations/records/"+p[0], fx.tok, map[string]any{"group_with": p[1]}); code != 200 {
+			t.Fatalf("pin: %d %s", code, out)
+		}
+	}
+	_, a := fx.get(3)
+	if g := groupOf(a, redID); g == nil || g != groupOf(a, blueID) {
+		t.Fatalf("a pin cycle split (or swapped) the two images: %+v", a.Groups)
+	}
+}
+
 func TestConceptsMarkImagesThatFitNowhere(t *testing.T) {
 	fx := conceptsSetup(t, threeNames, 100)
 	gray := fx.add("gray", color.RGBA{128, 128, 128, 255})
