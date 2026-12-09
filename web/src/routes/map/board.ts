@@ -202,17 +202,12 @@ export function layoutTargets(
 	// Kept zones go back to their places; the new ones keep clear of them.
 	const at = new Map<Box, { x: number; y: number }>();
 	shelved.forEach((b, i) => at.set(b, placed[i]));
-	if (keep) {
-		for (const b of known) {
-			at.set(b, { ...origins!.get(b.g.key)! });
-			taken.push({ ...origins!.get(b.g.key)!, w: b.w, h: b.h });
-		}
-	}
+	if (keep) for (const b of known) at.set(b, { ...origins!.get(b.g.key)! });
 
 	const out = new Map<string, { x: number; y: number }>();
 	origins?.clear();
-	for (const b of boxes) {
-		const kept = keep && origins !== undefined && known.includes(b);
+	// Kept zones first, in order: each keeps its place unless a grown neighbour now covers it.
+	for (const b of keep ? [...known, ...shelved] : boxes) {
 		let bx = at.get(b)!.x;
 		let by = at.get(b)!.y;
 		const pinned = b.g.nodes.filter((n) => n.fx != null && n.fy != null);
@@ -221,12 +216,12 @@ export function layoutTargets(
 			bx = Math.min(...pinned.map((n) => (n.fx as number) - n.w / 2)) - ZONE_PAD;
 			by = Math.max(...pinned.map((n) => (n.fy as number) + n.h / 2)) + CARD_GAP - ZONE_PAD_TOP;
 		}
-		if (taken.length && !kept) {
+		if (taken.length) {
 			const d = separateFrom({ x: bx, y: by, w: b.w, h: b.h }, taken);
 			bx += d.dx;
 			by += d.dy;
-			taken.push({ x: bx, y: by, w: b.w, h: b.h });
 		}
+		if (taken.length || keep) taken.push({ x: bx, y: by, w: b.w, h: b.h });
 		origins?.set(b.g.key, { x: bx, y: by });
 		for (const [id, s] of b.slots) out.set(id, { x: bx + ZONE_PAD + s.x, y: by + ZONE_PAD_TOP + s.y });
 	}

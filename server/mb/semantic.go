@@ -44,6 +44,7 @@ const (
 type vecEntry struct {
 	id, project string
 	vec         []float32 // nil when not embedded yet
+	basis       string    // the view the vector was made from (see basisOf)
 	hash        uint64
 	hasHash     bool
 }
@@ -96,9 +97,10 @@ func userIdx(app core.App, uid string) (*userIndex, error) {
 		Model     string `db:"model"`
 		FeatImage string `db:"feat_image"`
 		Image     string `db:"image"`
+		Basis     string `db:"basis"`
 	}
 	err := app.DB().NewQuery(`SELECT f.inspiration_id AS id, COALESCE(i.project_id, '') AS project, f.vec AS vec, f.phash AS phash,
-		f.model AS model, f.image AS feat_image, i.image AS image
+		f.model AS model, f.image AS feat_image, i.image AS image, COALESCE(f.basis, '') AS basis
 		FROM image_features f JOIN inspirations i ON i.id = f.inspiration_id WHERE f.user_id = {:u}`).
 		Bind(dbx.Params{"u": uid}).All(&rows)
 	if err != nil {
@@ -118,6 +120,7 @@ func userIdx(app core.App, uid string) (*userIndex, error) {
 		if r.FeatImage == r.Image {
 			if model == "" || r.Model == model {
 				en.vec = decodeVec(r.Vec)
+				en.basis = r.Basis
 			}
 			en.hash, en.hasHash = parseHash(r.Phash)
 		}

@@ -126,21 +126,20 @@ func computeConcepts(app core.App, user *core.Record, project string, k int, ai 
 		return a, nil
 	}
 	a.Enabled = true
-	ix, err := userIdx(app, user.Id)
-	if err != nil {
-		return nil, err
-	}
 	var rows []struct {
 		Id        string `db:"id"`
 		Project   string `db:"project"`
 		GroupWith string `db:"group_with"`
 		Crop      string `db:"crop"`
-		Basis     string `db:"basis"`
 	}
-	err = app.DB().NewQuery(`SELECT i.id, COALESCE(i.project_id, '') AS project, COALESCE(i.group_with, '') AS group_with,
-		COALESCE(i.crop, '') AS crop, COALESCE(f.basis, '') AS basis
-		FROM inspirations i LEFT JOIN image_features f ON f.inspiration_id = i.id
-		WHERE i.user_id = {:u} AND i.image != '' ORDER BY i.id`).Bind(dbx.Params{"u": user.Id}).All(&rows)
+	err := app.DB().NewQuery(`SELECT id, COALESCE(project_id, '') AS project, COALESCE(group_with, '') AS group_with,
+		COALESCE(crop, '') AS crop FROM inspirations WHERE user_id = {:u} AND image != '' ORDER BY id`).Bind(dbx.Params{"u": user.Id}).All(&rows)
+	if err != nil {
+		return nil, err
+	}
+	// The vectors are read after the rows, and each vector carries the view it was made from: a
+	// vector of an older crop is pending even while the cached index lags behind the database.
+	ix, err := userIdx(app, user.Id)
 	if err != nil {
 		return nil, err
 	}
@@ -153,14 +152,15 @@ func computeConcepts(app core.App, user *core.Record, project string, k int, ai 
 			continue
 		}
 		var v []float32
+		basis := ""
 		if i, found := ix.byID[r.Id]; found {
-			v = ix.entries[i].vec
+			v, basis = ix.entries[i].vec, ix.entries[i].basis
 		}
 		if len(v) == 0 || len(v) != dim {
 			a.Unplaced = append(a.Unplaced, r.Id)
 			continue
 		}
-		if r.Basis != basisOfCrop(r.Crop) {
+		if basis != basisOfCrop(r.Crop) {
 			a.Pending = append(a.Pending, r.Id)
 		}
 		ids = append(ids, r.Id)

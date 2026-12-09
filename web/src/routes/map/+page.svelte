@@ -867,6 +867,12 @@
 				// Keep the server's updated_at: an older live echo (e.g. an autosave) then cannot undo the crop.
 				if (cur) setItem({ ...cur, crop: row.crop, updated_at: row.updated_at });
 				toast(crop ? t('map.cropSaved') : t('map.cropRemoved'));
+				// The groups asked for at the click saw the old crop; now the server lists the image as
+				// waiting for its new vector, and the retries follow it.
+				if (conceptKey) {
+					unplacedTries = 0;
+					void loadConcepts();
+				}
 			} catch (err) {
 				if (cropSeq.get(item.id) !== seq) return;
 				const cur = items.find((i) => i.id === item.id);

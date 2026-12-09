@@ -112,6 +112,15 @@ describe('layoutTargets with kept zone places (concept groups)', () => {
 		expect(topLeft(after, 'a', 6)).toEqual(topLeft(before, 'a', 7));
 	});
 
+	it('moves a kept zone off a neighbour that grew over it (bigger cards)', () => {
+		const origins = new Map<string, { x: number; y: number }>();
+		layoutTargets([group('a', 1), group('b', 1)], 1.6, origins);
+		const big = (key: string) => ({ key, nodes: [{ ...free(`i:${key}0`, key), w: 520, h: 400 }] });
+		const t = layoutTargets([big('a'), big('b')], 1.6, origins);
+		const box = (k: string) => ({ x: t.get(`i:${k}0`)!.x - 260, y: t.get(`i:${k}0`)!.y - 200, w: 520, h: 400 });
+		expect(overlaps(box('a'), box('b'), 0)).toBe(false);
+	});
+
 	it('lays out afresh when most zones are new (another number of groups)', () => {
 		const origins = new Map<string, { x: number; y: number }>();
 		layoutTargets([group('a', 4), group('b', 4)], 1.6, origins);

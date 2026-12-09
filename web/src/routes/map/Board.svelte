@@ -602,6 +602,7 @@
 				n.h = Math.round(s * ratio);
 				if (baseRatio != null) n.baseH = Math.round(s * baseRatio);
 			}
+			zoneOrigins.clear(); // places of the old card size would overlap
 			refreshAnchors();
 			reheat(0.35);
 		});
@@ -1146,7 +1147,8 @@
 		const keys = nodes.map((n) => n.id);
 		const before = nodes.map((n) => ({ id: n.id, x: n.x, y: n.y, fx: n.fx, fy: n.fy }));
 		const scopeBefore = seededScope;
-		const undo = before.some((b) => b.fx != null && b.fy != null) ? () => undoLayout(before, scopeBefore) : undefined;
+		const placesBefore = new Map(zoneOrigins);
+		const undo = before.some((b) => b.fx != null && b.fy != null) ? () => undoLayout(before, scopeBefore, placesBefore) : undefined;
 		for (const n of nodes) {
 			n.fx = null;
 			n.fy = null;
@@ -1166,8 +1168,14 @@
 	}
 
 	/** Undo of autoLayout: every card back where it was, hand-placed cards pinned (and saved) again. */
-	function undoLayout(before: { id: string; x?: number; y?: number; fx?: number | null; fy?: number | null }[], sc: string | null) {
+	function undoLayout(
+		before: { id: string; x?: number; y?: number; fx?: number | null; fy?: number | null }[],
+		sc: string | null,
+		places: Map<string, { x: number; y: number }>
+	) {
 		if (sc !== seededScope) return; // another map is open now
+		zoneOrigins.clear();
+		for (const [k, p] of places) zoneOrigins.set(k, p);
 		for (const b of before) {
 			const n = byId.get(b.id);
 			// Leave a card placed by hand after the layout. A card not on the board now (hidden by a filter)
