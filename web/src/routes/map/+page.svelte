@@ -350,7 +350,9 @@
 	}
 
 	// Leaving the map: no late retry or naming answer acts on it.
+	let left = false;
 	$effect(() => () => {
+		left = true;
 		clearTimeout(unplacedTimer);
 		clearTimeout(namedTimer);
 		conceptRun++;
@@ -869,7 +871,7 @@
 				toast(crop ? t('map.cropSaved') : t('map.cropRemoved'));
 				// The groups asked for at the click saw the old crop; now the server lists the image as
 				// waiting for its new vector, and the retries follow it.
-				if (conceptKey) {
+				if (conceptKey && !left) {
 					unplacedTries = 0;
 					void loadConcepts();
 				}
