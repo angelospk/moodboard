@@ -35,6 +35,7 @@
 		sameLayout,
 		separateFrom,
 		ZONE_PAD,
+		carryPlaces,
 		zoneBox,
 		type CardNode,
 		type Group,
@@ -77,6 +78,9 @@
 		ontoast: (msg: string) => void;
 		/** The zone of a card; by default its first tag. Concept groups pass the group key. */
 		zoneOf?: (item: Inspiration) => string | null;
+		/** Place of each zone in the layout, when it must not follow the zone sizes (concept groups:
+		 *  a move makes a group bigger, and the zones would trade places). */
+		zoneRank?: Map<string, number> | null;
 		/** Shown label per zone key, when it is not the key itself (concept groups). */
 		zoneLabels?: Map<string, string> | null;
 		/** Tooltip per zone key. */
@@ -114,6 +118,7 @@
 		onrezone,
 		ontoast,
 		zoneOf = (i: Inspiration) => i.tags?.[0] ?? null,
+		zoneRank = null,
 		zoneLabels = null,
 		zoneTitles = null,
 		provisional = new Set<string>(),
@@ -265,10 +270,17 @@
 			else map.set(k, [n]);
 		}
 		const none = groupKey(null);
+		const rank = (k: string) => zoneRank?.get(k) ?? Infinity;
 		return [...map]
 			.map(([key, ns]) => ({ key, nodes: ns }))
 			.sort((a, b) =>
-				a.key === none ? 1 : b.key === none ? -1 : b.nodes.length - a.nodes.length || a.key.localeCompare(b.key)
+				a.key === none
+					? 1
+					: b.key === none
+						? -1
+						: zoneRank
+							? rank(a.key) - rank(b.key) || a.key.localeCompare(b.key)
+							: b.nodes.length - a.nodes.length || a.key.localeCompare(b.key)
 			);
 	}
 
@@ -280,9 +292,13 @@
 	}
 	let lastAspect = 1.6;
 
+	/** Concept zones keep their places between layouts (see layoutTargets); a new map, a new
+	 *  screen shape or «lay out again» clears them. */
+	const zoneOrigins = new Map<string, { x: number; y: number }>();
+
 	function refreshAnchors() {
 		lastAspect = aspect();
-		anchors = layoutTargets(groupsOf(nodes), lastAspect);
+		anchors = layoutTargets(groupsOf(nodes), lastAspect, zoneRank ? zoneOrigins : undefined);
 	}
 
 	/** The canvas changed shape a lot (rotation, window resize): lay the zones out for it. */
@@ -290,6 +306,7 @@
 		const obs = new ResizeObserver(() => {
 			const a = aspect();
 			if (!nodes.length || Math.abs(Math.log(a / lastAspect)) < 0.25) return;
+			zoneOrigins.clear();
 			refreshAnchors();
 			// The layout changed under the view: fit to it again.
 			autoFit = true;
@@ -308,6 +325,7 @@
 			fresh = true;
 			seededScope = loadedScope;
 			mem.clear();
+			zoneOrigins.clear();
 			for (const [key, p] of Object.entries(seed ?? {})) {
 				if (Number.isFinite(p?.x) && Number.isFinite(p?.y)) mem.set(key, { x: p.x, y: p.y, fx: p.x, fy: p.y });
 			}
@@ -348,8 +366,11 @@
 			if (arr) arr.push(n);
 			else members.set(n.zone, [n]);
 		}
+		if (zoneRank && zoneOrigins.size) {
+			carryPlaces(zoneOrigins, new Map([...old].map(([id, n]) => [id, n.zone])), next);
+		}
 		lastAspect = aspect();
-		anchors = layoutTargets(groupsOf(next), lastAspect);
+		anchors = layoutTargets(groupsOf(next), lastAspect, zoneRank ? zoneOrigins : undefined);
 
 		// New cards start on a small spiral around their anchor, so nothing is born far away.
 		let k = 0;
@@ -1132,6 +1153,7 @@
 			mem.set(n.id, { x: n.x, y: n.y, fx: null, fy: null });
 		}
 		for (const k of pendingSaves.keys()) if (keys.some((key) => k.endsWith(`|${key}`))) pendingSaves.delete(k);
+		zoneOrigins.clear();
 		refreshAnchors();
 		autoFit = true;
 		fitPending = true;
@@ -1194,11 +1216,10 @@
 	};
 	/** A zone with no card a search finds fades with its cards. */
 	const zoneHasMatch = (tag: string) => !!members.get(tag)?.some((n) => matches?.has(n.item.id));
-	/** A tag zone is its tag; a concept zone shows a tag when one of its cards has it. */
-	const zoneHasTag = (zone: string, tag: string) =>
-		zoneLabels ? !!members.get(zone)?.some((n) => (n.item.tags ?? []).includes(tag)) : zone === tag;
-	const faded = (i: Inspiration) =>
-		(matches !== null && !matches.has(i.id)) || (highlight !== null && !(i.tags ?? []).includes(highlight));
+	/** The highlight is a tag, or a zone key in concept mode (a group chip). */
+	const zoneHasTag = (zone: string, tag: string) => zone === tag;
+	const inHighlight = (i: Inspiration) => (zoneLabels ? zoneOf(i) === highlight : (i.tags ?? []).includes(highlight ?? ''));
+	const faded = (i: Inspiration) => (matches !== null && !matches.has(i.id)) || (highlight !== null && !inHighlight(i));
 	/** A card a search or a highlighted tag finds: it gets a ring, so the results lead, not the fading. */
 	const hit = (i: Inspiration) => (matches !== null || highlight !== null) && !faded(i);
 	const alt = (i: Inspiration) => (i.note ? i.note.slice(0, 80) : t('board.altNoNote'));
@@ -1234,7 +1255,7 @@
 			<div
 				class="zone"
 				class:dim={(highlight !== null && !zoneHasTag(z.tag, highlight)) || (matches !== null && !zoneHasMatch(z.tag))}
-				class:hl={!zoneLabels && highlight === z.tag}
+				class:hl={highlight === z.tag}
 				class:fresh={fresh.has(z.tag)}
 				class:target={dropZone === z.tag}
 				style:--zl={c?.light}

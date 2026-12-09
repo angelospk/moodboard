@@ -38,11 +38,15 @@
 	import {
 		clampK,
 		conceptView,
+		conceptChips,
+		conceptKeyOf,
 		getConcepts,
 		K_MAX,
 		K_MIN,
 		loadConceptPrefs,
 		nameConcepts,
+		stableOrder,
+		waitsForVectors,
 		namingProgress,
 		renamed,
 		saveConceptPrefs,
@@ -196,7 +200,7 @@
 	// A highlighted tag that left the view is no longer a filter.
 	$effect(() => {
 		const h = highlight;
-		if (h && !tagStats.some((t) => t.tag === h)) untrack(() => (highlight = null));
+		if (h && !chips.some((t) => t.tag === h)) untrack(() => (highlight = null));
 	});
 
 	function selectProject(id: string) {
@@ -240,6 +244,15 @@
 	);
 	const conceptZoneOf = $derived(cview ? (i: Inspiration) => cview.zoneOf.get(i.id) ?? null : undefined);
 	const boardColors = $derived(cview ? zoneColors([...cview.label.keys()]) : colors);
+	/** Zones keep their place when a group grows or shrinks (a move, a new image). */
+	let zoneOrder = $state.raw<string[]>([]);
+	let zoneMembers = new Map<string, string[]>();
+	const zoneRank = $derived(cview ? new Map(zoneOrder.map((k, i) => [k, i])) : null);
+	/** The chip row: tags, or the concept groups in concept mode. A chip highlights its zone. */
+	const chips = $derived(
+		cview && concepts ? conceptChips(concepts, cview, new Set(filtered.map((i) => i.id))) : tagStats
+	);
+	const chipColors = $derived(cview ? boardColors : colors);
 
 	// Each map remembers its own choice.
 	$effect(() => {
@@ -250,10 +263,13 @@
 			conceptK = pref.k;
 			concepts = null;
 			prevLabels = null;
+			zoneOrder = [];
+			zoneMembers = new Map();
 		});
 	});
 
 	function setConcepts(on: boolean, k = conceptK) {
+		if (on !== conceptsOn) highlight = null; // a tag is not a group, nor the other way round
 		conceptsOn = on;
 		conceptK = k;
 		saveConceptPrefs(project, { on, k });
@@ -266,6 +282,9 @@
 
 	function applyConcepts(a: ConceptsAnswer) {
 		concepts = a;
+		const next = a.groups.map((g) => ({ key: g.key, ids: g.members.map((m) => m.id) }));
+		zoneOrder = stableOrder(zoneOrder, zoneMembers, next);
+		zoneMembers = new Map(next.map((g) => [g.key, g.ids]));
 		const v = conceptView(a, items);
 		const changed = renamed(prevLabels, v.label);
 		prevLabels = v.label;
@@ -320,7 +339,7 @@
 			if (run === conceptRun) {
 				namingSince = null;
 				clearTimeout(unplacedTimer);
-				if (concepts?.unplaced.length && unplacedTries < 6)
+				if (concepts && waitsForVectors(concepts) && unplacedTries < 6)
 					unplacedTimer = setTimeout(() => {
 						if (run !== conceptRun) return;
 						unplacedTries++;
@@ -350,9 +369,10 @@
 		return () => clearInterval(id);
 	});
 
-	// New images, another map or another number of groups: group again. A note or tag edit does not.
+	// New images, a crop, a move (here or on another device), another map or another number of
+	// groups: group again. A note or tag edit does not.
 	const conceptKey = $derived(
-		conceptsOn && canConcepts ? `${project}|${clampK(conceptK, inProject.length)}|${inProject.map((i) => i.id).join(',')}` : ''
+		conceptsOn && canConcepts ? `${project}|${clampK(conceptK, inProject.length)}|${conceptKeyOf(inProject)}` : ''
 	);
 	$effect(() => {
 		clearTimeout(unplacedTimer);
@@ -402,10 +422,7 @@
 						label: t('map.undo'),
 						run: () =>
 							void setGroupWith(data.pb, item.id, prev).then(
-								() => {
-									setItem({ ...now(), group_with: prev });
-									void loadConcepts();
-								},
+								() => setItem({ ...now(), group_with: prev }), // the new key groups again
 								() => toast({ text: t('concepts.moveFailed'), tone: 'error' }, 6000)
 							)
 					}
@@ -414,8 +431,8 @@
 			);
 		} catch {
 			toast({ text: t('concepts.moveFailed'), tone: 'error' }, 6000);
+			void loadConcepts(); // the server's groups replace the card's optimistic place
 		}
-		void loadConcepts();
 	}
 
 	// ------------------------------------------------------------ Selection
@@ -432,8 +449,12 @@
 
 	/** What a search and a highlighted tag leave, in stepping order (best first for a search by
 	 *  meaning); null when neither narrows the view. The board dims the rest, so it keeps its shape. */
+	/** In concept mode a highlighted chip is a group: step through it in board order. */
+	const resultView = $derived(
+		cview && highlight ? boardItems.map((i) => ({ id: i.id, tags: [cview.zoneOf.get(i.id) ?? ''] })) : filtered
+	);
 	const results = $derived(
-		resultIds(filtered, { matches, ranked: byMeaning && meaning ? meaning.ids : null, tag: highlight })
+		resultIds(resultView, { matches, ranked: byMeaning && meaning ? meaning.ids : null, tag: highlight })
 	);
 	const resultPos = $derived(results && selectedId ? results.indexOf(selectedId) : -1);
 	/** ‹ › in the panel follow the results while the selected card is one of them. */
@@ -760,10 +781,15 @@
 	let viewId = $state<string | null>(null);
 	/** The viewer steps only through the images of this tag; null = every image. */
 	let viewTag = $state<string | null>(null);
-	const viewList = $derived(viewerList(filtered, viewTag));
+	/** The images of a tag, or of a concept group in concept mode (board order); null = every image. */
+	function listFor(tag: string | null): Inspiration[] {
+		if (!cview) return viewerList(filtered, tag);
+		return tag === null ? boardItems : boardItems.filter((i) => cview.zoneOf.get(i.id) === tag);
+	}
+	const viewList = $derived(listFor(viewTag));
 	const viewIndex = $derived(viewId ? viewList.findIndex((i) => i.id === viewId) : -1);
 	const viewItem = $derived(viewIndex >= 0 ? viewList[viewIndex] : null);
-	const viewTags = $derived(tagStats.map((s) => ({ ...s, color: colors.get(s.tag)?.dark })));
+	const viewTags = $derived(chips.map((s) => ({ ...s, color: chipColors.get(s.tag)?.dark })));
 	// The shown image left the list (its tag removed, deleted, filtered out): show it among every
 	// image when it still exists, else close the viewer so the map keys work again.
 	$effect(() => {
@@ -775,9 +801,9 @@
 		const next = viewList[viewIndex + dir];
 		if (next) viewId = next.id;
 	}
-	/** Open the viewer on an image, limited to its zone tag (its first tag). */
+	/** Open the viewer on an image, limited to its zone: its first tag, or its concept group. */
 	function openView(id: string | null) {
-		viewTag = (id && items.find((i) => i.id === id)?.tags?.[0]) || null;
+		viewTag = (id && (cview ? cview.zoneOf.get(id) : items.find((i) => i.id === id)?.tags?.[0])) || null;
 		viewId = id;
 	}
 	/** Images of the same project that look like the one in the viewer (no model call: stored vectors). */
@@ -812,7 +838,7 @@
 	}
 	/** Another tag chip: stay on the image when it has the tag, else go to the tag's first image. */
 	function pickViewTag(tag: string | null) {
-		const list = viewerList(filtered, tag);
+		const list = listFor(tag);
 		if (!list.length) return;
 		viewTag = tag;
 		if (!list.some((i) => i.id === viewId)) viewId = list[0].id;
@@ -1081,8 +1107,8 @@
 		bind:level
 		bind:switcherOpen
 		bind:filtersOpen
-		tags={tagStats}
-		{colors}
+		tags={chips}
+		colors={chipColors}
 		{highlight}
 		ontoggletag={toggleTag}
 		{byMeaning}
@@ -1097,9 +1123,28 @@
 		{/snippet}
 	</BoardHeader>
 
-	{#if tagStats.length}
+	{#if chips.length || canConcepts}
 		<div class="tagrow">
-			<TagChips tags={tagStats} {colors} {highlight} ontoggle={toggleTag} />
+			{#if canConcepts}
+				<!-- The zones come from the tags or from the concept groups; the chips follow. -->
+				<div class="modes" role="group" aria-label={t('concepts.groupBy')}>
+					<button
+						type="button"
+						class="mode"
+						aria-pressed={!conceptsOn}
+						title={t('concepts.tipOff')}
+						onclick={() => conceptsOn && setConcepts(false)}>{t('common.tags')}</button
+					>
+					<button
+						type="button"
+						class="mode"
+						aria-pressed={conceptsOn}
+						title={t('concepts.tipOn')}
+						onclick={() => !conceptsOn && void toggleConcepts()}>{t('concepts.toggle')}</button
+					>
+				</div>
+			{/if}
+			<TagChips tags={chips} colors={chipColors} {highlight} ontoggle={toggleTag} />
 		</div>
 	{/if}
 
@@ -1122,6 +1167,7 @@
 				seed={cview ? {} : data.positions}
 				canSave={!cview && !!data.userId}
 				zoneOf={conceptZoneOf}
+				{zoneRank}
 				zoneLabels={cview?.label ?? null}
 				zoneTitles={cview?.why ?? null}
 				provisional={cview?.provisional}
@@ -1318,11 +1364,47 @@
 		height: 40px;
 		display: flex;
 		align-items: center;
+		gap: 10px;
 		padding: 0 20px;
 		background: var(--surface);
 		border-bottom: 1px solid var(--line);
 		position: relative;
 		z-index: 20;
+	}
+	/* Tags | Concepts: a two-way switch in front of the chips. */
+	.modes {
+		flex: none;
+		display: flex;
+		padding: 2px;
+		gap: 2px;
+		border-radius: 999px;
+		background: var(--raised);
+		border: 1px solid var(--line);
+	}
+	.mode {
+		padding: 2px 11px;
+		border: 0;
+		border-radius: 999px;
+		background: transparent;
+		color: var(--muted);
+		font: inherit;
+		font-size: 12.5px;
+		cursor: pointer;
+		transition:
+			background-color 0.15s cubic-bezier(0.2, 0.8, 0.2, 1),
+			color 0.15s cubic-bezier(0.2, 0.8, 0.2, 1);
+	}
+	.mode:hover {
+		color: var(--text);
+	}
+	.mode[aria-pressed='true'] {
+		background: var(--text);
+		color: var(--surface);
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.mode {
+			transition: none;
+		}
 	}
 	.body {
 		position: relative;

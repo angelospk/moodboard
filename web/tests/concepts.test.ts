@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { clampK, conceptView, namingProgress, renamed, type ConceptsAnswer } from '../src/lib/concepts';
+import {
+	clampK,
+	conceptChips,
+	conceptKeyOf,
+	conceptView,
+	namingProgress,
+	renamed,
+	stableOrder,
+	waitsForVectors,
+	type ConceptsAnswer
+} from '../src/lib/concepts';
 
 const answer = (named: boolean): ConceptsAnswer => ({
 	enabled: true,
@@ -112,5 +122,61 @@ describe('clampK', () => {
 		expect(clampK(8, 10)).toBe(5);
 		expect(clampK(1, 57)).toBe(2);
 		expect(clampK(Number.NaN, 57)).toBe(6);
+	});
+});
+
+describe('conceptChips (the chip row in concept mode)', () => {
+	it('is one chip per group in group order, with its label and the images in view', () => {
+		const a = answer(true);
+		const v = conceptView(a, [{ id: 'b1', tags: ['ξύλο'] }]);
+		expect(conceptChips(a, v, new Set(['a1', 'a3', 'b1', 'b2']))).toEqual([
+			{ tag: 'a1', label: 'Πέτρα και θάλασσα', count: 2 },
+			{ tag: 'b1', label: 'ξύλο', count: 2 }
+		]);
+	});
+	it('leaves out a group with no image in view', () => {
+		const a = answer(true);
+		expect(conceptChips(a, conceptView(a, []), new Set(['b2'])).map((c) => c.tag)).toEqual(['b1']);
+	});
+});
+
+describe('stableOrder (zones keep their place when groups change)', () => {
+	const g = (key: string, ids: string[]) => ({ key, ids });
+	it('keeps the known keys where they were and adds new ones after them', () => {
+		expect(stableOrder(['b', 'a', 'c'], new Map(), [g('a', []), g('d', []), g('b', [])])).toEqual(['b', 'a', 'd']);
+	});
+	it('is the new order when nothing was known', () => {
+		expect(stableOrder([], new Map(), [g('x', []), g('y', [])])).toEqual(['x', 'y']);
+	});
+	it('gives a group whose anchor moved away the place of the group it mostly is', () => {
+		const prev = new Map([
+			['a', ['a', 'a2', 'a3']],
+			['b', ['b', 'b2']]
+		]);
+		// The anchor «a» was moved to «b»; the rest of its group now has «a2» as its key.
+		expect(stableOrder(['a', 'b'], prev, [g('b', ['b', 'b2', 'a']), g('a2', ['a2', 'a3'])])).toEqual(['a2', 'b']);
+	});
+});
+
+describe('conceptKeyOf (when to ask for the groups again)', () => {
+	const base = [
+		{ id: 'a', group_with: '', crop: null, note: 'x' },
+		{ id: 'b', group_with: '', crop: null, note: 'y' }
+	];
+	it('changes with a crop or a move made anywhere, not with a note', () => {
+		const k = conceptKeyOf(base);
+		expect(conceptKeyOf([{ ...base[0], note: 'other' }, base[1]])).toBe(k);
+		expect(conceptKeyOf([{ ...base[0], crop: { x: 0, y: 0, w: 0.5, h: 1 } }, base[1]])).not.toBe(k);
+		expect(conceptKeyOf([{ ...base[0], group_with: 'b' }, base[1]])).not.toBe(k);
+		expect(conceptKeyOf([base[0]])).not.toBe(k);
+	});
+});
+
+describe('waitsForVectors (ask again a little later)', () => {
+	it('is true while an image has no vector or an old one', () => {
+		expect(waitsForVectors({ ...answer(true), unplaced: [], pending: [] })).toBe(false);
+		expect(waitsForVectors({ ...answer(true), unplaced: ['z'], pending: [] })).toBe(true);
+		expect(waitsForVectors({ ...answer(true), unplaced: [], pending: ['a1'] })).toBe(true);
+		expect(waitsForVectors({ ...answer(true), unplaced: [] })).toBe(false);
 	});
 });

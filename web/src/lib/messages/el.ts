@@ -291,6 +291,7 @@ export const el = {
 	'viewer.marks': 'Σημεία (M)',
 	'viewer.note': 'Σημείωση',
 	'viewer.similar': 'Παρόμοιες',
+	'concepts.groupBy': 'Ομαδοποίηση',
 	'concepts.toggle': 'Έννοιες',
 	'concepts.tipOn': 'Ομάδες από το πώς μοιάζουν οι εικόνες',
 	'concepts.tipOff': 'Πίσω στις ζώνες των tags',

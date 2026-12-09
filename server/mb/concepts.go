@@ -61,6 +61,8 @@ type conceptsAnswer struct {
 	K        int            `json:"k"`
 	Groups   []conceptGroup `json:"groups"`
 	Unplaced []string       `json:"unplaced"`
+	// Images grouped by a vector of an older view (the crop changed); a new vector is on its way.
+	Pending []string `json:"pending"`
 }
 
 func bindConcepts(app core.App) {
@@ -118,7 +120,7 @@ func handleConcepts(e *core.RequestEvent) error {
 
 // computeConcepts groups the user's images of the project ("" = all) and reads the stored names.
 func computeConcepts(app core.App, user *core.Record, project string, k int, ai bool) (*conceptsAnswer, error) {
-	a := &conceptsAnswer{AI: ai, Groups: []conceptGroup{}, Unplaced: []string{}}
+	a := &conceptsAnswer{AI: ai, Groups: []conceptGroup{}, Unplaced: []string{}, Pending: []string{}}
 	emb := embedderOf(app)
 	if emb == nil || !user.GetBool("embed_enabled") {
 		return a, nil
@@ -132,9 +134,13 @@ func computeConcepts(app core.App, user *core.Record, project string, k int, ai 
 		Id        string `db:"id"`
 		Project   string `db:"project"`
 		GroupWith string `db:"group_with"`
+		Crop      string `db:"crop"`
+		Basis     string `db:"basis"`
 	}
-	err = app.DB().NewQuery(`SELECT id, COALESCE(project_id, '') AS project, COALESCE(group_with, '') AS group_with
-		FROM inspirations WHERE user_id = {:u} AND image != '' ORDER BY id`).Bind(dbx.Params{"u": user.Id}).All(&rows)
+	err = app.DB().NewQuery(`SELECT i.id, COALESCE(i.project_id, '') AS project, COALESCE(i.group_with, '') AS group_with,
+		COALESCE(i.crop, '') AS crop, COALESCE(f.basis, '') AS basis
+		FROM inspirations i LEFT JOIN image_features f ON f.inspiration_id = i.id
+		WHERE i.user_id = {:u} AND i.image != '' ORDER BY i.id`).Bind(dbx.Params{"u": user.Id}).All(&rows)
 	if err != nil {
 		return nil, err
 	}
@@ -153,6 +159,9 @@ func computeConcepts(app core.App, user *core.Record, project string, k int, ai 
 		if len(v) == 0 || len(v) != dim {
 			a.Unplaced = append(a.Unplaced, r.Id)
 			continue
+		}
+		if r.Basis != basisOfCrop(r.Crop) {
+			a.Pending = append(a.Pending, r.Id)
 		}
 		ids = append(ids, r.Id)
 		vecs = append(vecs, v)
@@ -690,7 +699,7 @@ func parseConceptNames(text string, n int) ([]conceptName, error) {
 			return nil, fmt.Errorf("%w: bad group number", errConceptAnswer)
 		}
 		name, why := strings.TrimSpace(it.Name), strings.TrimSpace(it.Why)
-		if c := utf8.RuneCountInString(name); c < 1 || c > conceptNameMax || utf8.RuneCountInString(why) > conceptWhyMax {
+		if c := utf8.RuneCountInString(name); c < 1 || c > conceptNameMax || utf8.RuneCountInString(why) > conceptWhyMax || why == "" {
 			return nil, fmt.Errorf("%w: text size", errConceptAnswer)
 		}
 		seen[*it.Group-1] = true

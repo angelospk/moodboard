@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ZONE_GAP, fitView, gapBetween, layoutTargets, resultIds, sameLayout, separateFrom, viewerList, zoneBox, type CardNode, type Rect } from '../src/routes/map/board';
+import { ZONE_GAP, carryPlaces, fitView, gapBetween, layoutTargets, resultIds, sameLayout, separateFrom, viewerList, zoneBox, type CardNode, type Rect } from '../src/routes/map/board';
 import type { Inspiration } from '../src/lib/types';
 
 const overlaps = (a: Rect, b: Rect, gap = ZONE_GAP) =>
@@ -91,6 +91,66 @@ describe('layoutTargets with a zone the user moved', () => {
 		const free = { ...b[1], x: targets.get('i:3')!.x, y: targets.get('i:3')!.y };
 		const box = { x: free.x! - free.w / 2, y: free.y! - free.h / 2, w: free.w, h: free.h };
 		expect(overlaps(box, zoneBox(a)!, 0)).toBe(false);
+	});
+});
+
+describe('layoutTargets with kept zone places (concept groups)', () => {
+	const free = (id: string, zone: string): CardNode =>
+		({ id, zone, item: {} as CardNode['item'], w: 100, h: 80, x: 0, y: 0, fx: null, fy: null }) as CardNode;
+	const group = (key: string, n: number) => ({ key, nodes: Array.from({ length: n }, (_, i) => free(`i:${key}${i}`, key)) });
+	const topLeft = (t: Map<string, { x: number; y: number }>, key: string, n: number) => {
+		const pts = Array.from({ length: n }, (_, i) => t.get(`i:${key}${i}`)!);
+		return { x: Math.min(...pts.map((p) => p.x)), y: Math.min(...pts.map((p) => p.y)) };
+	};
+
+	it('puts a zone back where it was when a group grows or shrinks by one', () => {
+		const origins = new Map<string, { x: number; y: number }>();
+		const before = layoutTargets([group('a', 7), group('b', 6), group('c', 5), group('d', 4), group('e', 2)], 1.6, origins);
+		// One image moved from «a» to «c».
+		const after = layoutTargets([group('a', 6), group('b', 6), group('c', 6), group('d', 4), group('e', 2)], 1.6, origins);
+		for (const [k, n] of [['b', 6], ['d', 4], ['e', 2]] as const) expect(topLeft(after, k, n)).toEqual(topLeft(before, k, n));
+		expect(topLeft(after, 'a', 6)).toEqual(topLeft(before, 'a', 7));
+	});
+
+	it('lays out afresh when most zones are new (another number of groups)', () => {
+		const origins = new Map<string, { x: number; y: number }>();
+		layoutTargets([group('a', 4), group('b', 4)], 1.6, origins);
+		const fresh = layoutTargets([group('x', 4), group('y', 4), group('a', 4)], 1.6, new Map());
+		const kept = layoutTargets([group('x', 4), group('y', 4), group('a', 4)], 1.6, origins);
+		expect(kept).toEqual(fresh);
+	});
+});
+
+describe('carryPlaces (a group whose anchor moved away keeps its zone place)', () => {
+	it('gives the new key the place of the vanished zone most of its images came from', () => {
+		const places = new Map([
+			['a', { x: 1, y: 2 }],
+			['b', { x: 3, y: 4 }]
+		]);
+		const before = new Map([
+			['a', 'a'],
+			['a2', 'a'],
+			['a3', 'a'],
+			['b', 'b']
+		]);
+		carryPlaces(places, before, [
+			{ id: 'a', zone: 'b' },
+			{ id: 'a2', zone: 'a2' },
+			{ id: 'a3', zone: 'a2' },
+			{ id: 'b', zone: 'b' }
+		]);
+		expect([...places]).toEqual([
+			['b', { x: 3, y: 4 }],
+			['a2', { x: 1, y: 2 }]
+		]);
+	});
+	it('leaves a zone that still exists and a new zone with no clear source alone', () => {
+		const places = new Map([['a', { x: 1, y: 2 }]]);
+		carryPlaces(places, new Map([['a', 'a'], ['x', 'a']]), [
+			{ id: 'a', zone: 'a' },
+			{ id: 'x', zone: 'n' }
+		]);
+		expect([...places]).toEqual([['a', { x: 1, y: 2 }]]);
 	});
 });
 

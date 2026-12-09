@@ -33,7 +33,10 @@ type cropRect struct{ X, Y, W, H float64 }
 
 // cropOf is the record's crop, or nil when it shows the whole image.
 func cropOf(r *core.Record) *cropRect {
-	raw := r.GetString("crop")
+	return cropOfRaw(r.GetString("crop"))
+}
+
+func cropOfRaw(raw string) *cropRect {
 	if raw == "" || raw == "null" || !validCrop(raw) {
 		return nil
 	}

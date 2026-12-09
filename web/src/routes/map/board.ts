@@ -100,8 +100,16 @@ export interface Group {
  * masonry columns (pinned cards keep their place and get none); the groups are then laid out in
  * shelves around the origin, in rows as wide as the screen's shape asks for. When at least half of a
  * group is pinned, its free cards stack just below the pinned ones instead.
+ *
+ * `origins` (concept groups) keeps each zone's place between layouts: it is read, then filled with
+ * the places used now. While at least half of the zones had a place, they keep it, so a group that
+ * grows or shrinks by a card does not send the others to new shelves; only new zones are shelved.
  */
-export function layoutTargets(groups: Group[], aspect = 1.6): Map<string, { x: number; y: number }> {
+export function layoutTargets(
+	groups: Group[],
+	aspect = 1.6,
+	origins?: Map<string, { x: number; y: number }>
+): Map<string, { x: number; y: number }> {
 	const a = Math.min(2.2, Math.max(0.4, aspect));
 	const shape = Math.sqrt(Math.min(1.6, Math.max(0.8, a)));
 	const base = (n: CardNode) => n.baseH ?? n.h;
@@ -140,9 +148,14 @@ export function layoutTargets(groups: Group[], aspect = 1.6): Map<string, { x: n
 			baseH: baseInnerH + ZONE_PAD + ZONE_PAD_TOP
 		};
 	}).filter((b) => b.free.length > 0);
+	type Box = (typeof boxes)[number];
 
-	const total = boxes.reduce((s, b) => s + (b.w + ZONE_GAP) * (b.baseH + ZONE_GAP), 0);
-	const rowMax = Math.max(Math.sqrt(total * a) * 1.05, ...boxes.map((b) => b.w));
+	const known = origins ? boxes.filter((b) => origins.has(b.g.key)) : [];
+	const keep = !!origins && known.length > 0 && known.length * 2 >= boxes.length;
+	const shelved = keep ? boxes.filter((b) => !origins!.has(b.g.key)) : boxes;
+
+	const total = shelved.reduce((s, b) => s + (b.w + ZONE_GAP) * (b.baseH + ZONE_GAP), 0);
+	const rowMax = Math.max(Math.sqrt(total * a) * 1.05, ...shelved.map((b) => b.w));
 	const placed: { x: number; y: number }[] = [];
 	const rows: { from: number; to: number; width: number }[] = [];
 	let x = 0;
@@ -151,7 +164,7 @@ export function layoutTargets(groups: Group[], aspect = 1.6): Map<string, { x: n
 	let rowH = 0;
 	let baseRowH = 0;
 	let rowStart = 0;
-	for (const b of boxes) {
+	for (const b of shelved) {
 		if (x > 0 && x + b.w > rowMax) {
 			rows.push({ from: rowStart, to: placed.length, width: x - ZONE_GAP });
 			rowStart = placed.length;
@@ -186,26 +199,69 @@ export function layoutTargets(groups: Group[], aspect = 1.6): Map<string, { x: n
 		const r = zoneBox(g.nodes);
 		if (r) taken.push(r);
 	}
+	// Kept zones go back to their places; the new ones keep clear of them.
+	const at = new Map<Box, { x: number; y: number }>();
+	shelved.forEach((b, i) => at.set(b, placed[i]));
+	if (keep) {
+		for (const b of known) {
+			at.set(b, { ...origins!.get(b.g.key)! });
+			taken.push({ ...origins!.get(b.g.key)!, w: b.w, h: b.h });
+		}
+	}
 
 	const out = new Map<string, { x: number; y: number }>();
-	boxes.forEach((b, i) => {
-		let bx = placed[i].x;
-		let by = placed[i].y;
+	origins?.clear();
+	for (const b of boxes) {
+		const kept = keep && origins !== undefined && known.includes(b);
+		let bx = at.get(b)!.x;
+		let by = at.get(b)!.y;
 		const pinned = b.g.nodes.filter((n) => n.fx != null && n.fy != null);
 		// Mostly arranged by hand: the free cards stack just below that arrangement.
 		if (pinned.length && pinned.length * 2 >= b.g.nodes.length) {
 			bx = Math.min(...pinned.map((n) => (n.fx as number) - n.w / 2)) - ZONE_PAD;
 			by = Math.max(...pinned.map((n) => (n.fy as number) + n.h / 2)) + CARD_GAP - ZONE_PAD_TOP;
 		}
-		if (taken.length) {
+		if (taken.length && !kept) {
 			const d = separateFrom({ x: bx, y: by, w: b.w, h: b.h }, taken);
 			bx += d.dx;
 			by += d.dy;
 			taken.push({ x: bx, y: by, w: b.w, h: b.h });
 		}
+		origins?.set(b.g.key, { x: bx, y: by });
 		for (const [id, s] of b.slots) out.set(id, { x: bx + ZONE_PAD + s.x, y: by + ZONE_PAD_TOP + s.y });
-	});
+	}
 	return out;
+}
+
+/**
+ * A concept group gets a new key when its anchor image is moved to another group. Its zone place
+ * (`places`, by zone key) goes to the new key when more than half of the vanished zone's images are
+ * in it. `before` is the zone of each image in the last layout.
+ */
+export function carryPlaces(
+	places: Map<string, { x: number; y: number }>,
+	before: Map<string, string | null>,
+	now: { id: string; zone: string | null }[]
+): void {
+	const live = new Set(now.map((n) => n.zone));
+	const size = new Map<string, number>();
+	for (const z of before.values()) if (z !== null) size.set(z, (size.get(z) ?? 0) + 1);
+	const from = new Map<string, Map<string, number>>();
+	for (const n of now) {
+		const old = before.get(n.id);
+		if (n.zone === null || old == null || live.has(old) || places.has(n.zone) || !places.has(old)) continue;
+		const m = from.get(n.zone) ?? new Map<string, number>();
+		m.set(old, (m.get(old) ?? 0) + 1);
+		from.set(n.zone, m);
+	}
+	for (const [zone, m] of from) {
+		for (const [old, c] of m) {
+			if (c * 2 <= (size.get(old) ?? 0) || !places.has(old)) continue;
+			places.set(zone, places.get(old)!);
+			places.delete(old);
+			break;
+		}
+	}
 }
 
 export const groupKey = (zone: string | null) => (zone === null ? '\u0000none' : zone);

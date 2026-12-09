@@ -2,7 +2,8 @@
 	import type { ZoneColor } from './board.js';
 
 	interface Props {
-		tags: { tag: string; count: number }[];
+		/** `label` is shown instead of the key (concept groups). */
+		tags: { tag: string; count: number; label?: string }[];
 		colors: Map<string, ZoneColor>;
 		highlight: string | null;
 		ontoggle: (tag: string) => void;
@@ -25,7 +26,7 @@
 			onclick={() => ontoggle(t.tag)}
 		>
 			<i class="dot" aria-hidden="true"></i>
-			<span class="name">{t.tag}</span>
+			<span class="name">{t.label ?? t.tag}</span>
 			<span class="n">{t.count}</span>
 		</button>
 	{/each}

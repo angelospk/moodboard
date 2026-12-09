@@ -36,6 +36,8 @@ export interface ConceptsAnswer {
 	groups: ConceptGroup[];
 	/** Images with no vector yet. */
 	unplaced: string[];
+	/** Images grouped by the vector of an older crop; the new vector is on its way. */
+	pending?: string[];
 }
 
 export const K_MIN = 2;
@@ -118,6 +120,57 @@ export function conceptView(a: ConceptsAnswer, items: Pick<Inspiration, 'id' | '
 		v.label.set(g.key, top?.[0] ?? '');
 	}
 	return v;
+}
+
+/** The chip row in concept mode: one chip per group with an image in view, in group order. */
+export function conceptChips(
+	a: ConceptsAnswer,
+	v: ConceptView,
+	inView: Set<string>
+): { tag: string; label: string; count: number }[] {
+	return a.groups.flatMap((g) => {
+		const count = g.members.reduce((n, m) => n + (inView.has(m.id) ? 1 : 0), 0);
+		return count ? [{ tag: g.key, label: v.label.get(g.key) ?? '', count }] : [];
+	});
+}
+
+/** Keys of `next` in a stable order: the ones seen before keep their place; a new key takes the
+ *  free place of the old group it shares most images with (its anchor was moved away); the rest
+ *  follow. Zones then stay where they are when a group grows, shrinks or gets a new anchor. */
+export function stableOrder(
+	prev: string[],
+	prevMembers: Map<string, string[]>,
+	next: { key: string; ids: string[] }[]
+): string[] {
+	const now = new Set(next.map((g) => g.key));
+	const slots: (string | null)[] = prev.map((k) => (now.has(k) ? k : null));
+	const extra: string[] = [];
+	for (const g of next) {
+		if (slots.includes(g.key)) continue;
+		const mine = new Set(g.ids);
+		let best = -1;
+		let bestShare = 0.5;
+		slots.forEach((k, i) => {
+			if (k !== null) return;
+			const old = prevMembers.get(prev[i]) ?? [];
+			const share = old.length ? old.filter((id) => mine.has(id)).length / old.length : 0;
+			if (share > bestShare) [best, bestShare] = [i, share];
+		});
+		if (best >= 0) slots[best] = g.key;
+		else extra.push(g.key);
+	}
+	return [...slots.filter((k): k is string => k !== null), ...extra];
+}
+
+/** What the groups depend on: the images, their crops (a crop makes a new vector) and the moves
+ *  (also made on another device). A note or tag edit does not change it. */
+export function conceptKeyOf(items: Pick<Inspiration, 'id' | 'group_with' | 'crop'>[]): string {
+	return items.map((i) => `${i.id}:${i.group_with ?? ''}:${i.crop ? JSON.stringify(i.crop) : ''}`).join(',');
+}
+
+/** Some images have no vector yet, or one of an older crop: ask again a little later. */
+export function waitsForVectors(a: ConceptsAnswer): boolean {
+	return a.unplaced.length > 0 || (a.pending?.length ?? 0) > 0;
 }
 
 /** Zones whose label changed since `prev` (null: the first answer, nothing to show as changed). */

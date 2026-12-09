@@ -29,8 +29,13 @@ const (
 
 // basisOf is the view of the record the vector must come from now.
 func basisOf(r *core.Record) string {
+	return basisOfCrop(r.GetString("crop"))
+}
+
+// basisOfCrop is basisOf for the raw crop field.
+func basisOfCrop(raw string) string {
 	b := viewBasis + "|"
-	if c := cropOf(r); c != nil {
+	if c := cropOfRaw(raw); c != nil {
 		b += fmt.Sprintf("%.4f,%.4f,%.4f,%.4f", c.X, c.Y, c.W, c.H)
 	}
 	return b

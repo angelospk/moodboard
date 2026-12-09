@@ -17,7 +17,7 @@
 		level: Level | '';
 		switcherOpen: boolean;
 		filtersOpen: boolean;
-		tags: { tag: string; count: number }[];
+		tags: { tag: string; count: number; label?: string }[];
 		colors: Map<string, ZoneColor>;
 		highlight: string | null;
 		ontoggletag: (tag: string) => void;

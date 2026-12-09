@@ -39,6 +39,7 @@ type conceptsAnswer struct {
 	K        int            `json:"k"`
 	Groups   []conceptGroup `json:"groups"`
 	Unplaced []string       `json:"unplaced"`
+	Pending  []string       `json:"pending"`
 }
 
 type conceptsFixture struct {
@@ -407,7 +408,8 @@ func TestConceptsNamingOnceWhenAskedTwiceAtOnce(t *testing.T) {
 
 func TestConceptsNamingRejectsABadAnswer(t *testing.T) {
 	for _, reply := range []string{`not json`, `[{"group":1,"name":"","why":"x"}]`, `[{"group":9,"name":"Χ","why":"x"}]`,
-		`[{"group":1,"name":"` + strings.Repeat("α", 61) + `","why":"x"}]`} {
+		`[{"group":1,"name":"` + strings.Repeat("α", 61) + `","why":"x"}]`,
+		`[{"group":1,"name":"Α","why":" "},{"group":2,"name":"Β","why":"β"},{"group":3,"name":"Γ","why":"γ"}]`} {
 		fx := conceptsSetup(t, reply, 100)
 		if code, _, out := fx.name(3, "el"); code != 502 {
 			t.Fatalf("reply %q: want 502, got %d %s", reply, code, out)
@@ -468,5 +470,40 @@ func TestConceptsNamingWithoutAIGivesTheGroupsUnnamed(t *testing.T) {
 	_ = json.Unmarshal([]byte(out), &a)
 	if code != 200 || a.AI || len(a.Groups) != 2 || a.Groups[0].Name != "" {
 		t.Fatalf("no AI configured: %d %s", code, out)
+	}
+}
+
+// A crop changes the view the vector must come from. Until the new vector is stored, the image is
+// grouped by its old one and listed as pending, so the map knows to ask again.
+func TestConceptsListImagesWaitingForANewVector(t *testing.T) {
+	fx := conceptsSetup(t, threeNames, 100)
+	var id string
+	for k := range fx.family {
+		id = k
+		break
+	}
+	if _, a := fx.get(3); len(a.Pending) != 0 {
+		t.Fatalf("pending before any crop: %v", a.Pending)
+	}
+	// The crop lands without the hooks, so no new vector is made yet.
+	rec, err := fx.e.app.FindRecordById("inspirations", id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.Set("crop", `{"x":0,"y":0,"w":0.5,"h":1}`)
+	if err := fx.e.app.UnsafeWithoutHooks().Save(rec); err != nil {
+		t.Fatal(err)
+	}
+	_, a := fx.get(3)
+	if len(a.Pending) != 1 || a.Pending[0] != id || groupOf(a, id) == nil {
+		t.Fatalf("want %s pending and still grouped, got pending %v", id, a.Pending)
+	}
+	// The same crop through the API makes the new vector; then nothing waits.
+	if code, out := fx.e.json("PATCH", "/api/collections/inspirations/records/"+id, fx.tok, map[string]any{"crop": map[string]float64{"x": 0, "y": 0, "w": 0.5, "h": 0.99}}); code != 200 {
+		t.Fatalf("crop: %d %s", code, out)
+	}
+	fx.e.settle(fx.emb)
+	if _, a := fx.get(3); len(a.Pending) != 0 {
+		t.Fatalf("pending after the new vector: %v", a.Pending)
 	}
 }

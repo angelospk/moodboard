@@ -29,7 +29,7 @@
 		onprev?: () => void;
 		onnext?: () => void;
 		/** Tag chips over the image: the arrows step only through the chosen tag's images. */
-		tags?: { tag: string; count: number; color?: string }[];
+		tags?: { tag: string; count: number; color?: string; label?: string }[];
 		/** The chosen tag; null = every image. */
 		tag?: string | null;
 		/** Where the image is in the list the arrows step through. */
@@ -518,7 +518,7 @@
 					onclick={() => ontag?.(c.tag)}
 					disabled={editing}
 				>
-					<i class="dot" aria-hidden="true"></i>{c.tag}<span class="n">{c.count}</span>
+					<i class="dot" aria-hidden="true"></i>{c.label ?? c.tag}<span class="n">{c.count}</span>
 				</button>
 			{/each}
 			{#if position && position.of > 1}

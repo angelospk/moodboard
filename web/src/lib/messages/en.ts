@@ -292,6 +292,7 @@ export const en: Record<keyof typeof el, string> = {
 	'viewer.marks': 'Marks (M)',
 	'viewer.note': 'Note',
 	'viewer.similar': 'Alike',
+	'concepts.groupBy': 'Group by',
 	'concepts.toggle': 'Concepts',
 	'concepts.tipOn': 'Group images by how they look',
 	'concepts.tipOff': 'Back to tag zones',
