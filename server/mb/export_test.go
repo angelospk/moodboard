@@ -8,6 +8,9 @@ var CleanupOAuth = cleanupOAuth
 // Hamming exposes the hash distance to the tests.
 var Hamming = hamming
 
+// TrimFrame exposes the screenshot frame trim to the tests.
+var TrimFrame = trimFrame
+
 // WaitThumbs waits for the background thumbnails of uploads.
 var WaitThumbs = thumbJobs.Wait
 

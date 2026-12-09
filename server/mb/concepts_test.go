@@ -58,6 +58,13 @@ func conceptsSetup(t *testing.T, reply string, aiLimit int) *conceptsFixture {
 	t.Helper()
 	fe := newFakeEmbed(t)
 	e, emb := embedEnv(t, fe, mb.EmbedConfig{})
+	// The fixture uploads ~23 images in a burst; PocketBase's default
+	// *:create limit (20 per 5 s) is not what these tests check.
+	s := e.app.Settings()
+	s.RateLimits.Enabled = false
+	if err := e.app.Save(s); err != nil {
+		t.Fatal(err)
+	}
 	gem := newFakeGemini(t, reply)
 	mb.EnableAI(e.app, mb.AIConfig{Key: "test-key", Model: "gemini-test", BaseURL: gem.srv.URL, DailyLimit: aiLimit})
 	u, tok := e.user("alice@x.gr")

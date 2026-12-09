@@ -98,8 +98,9 @@ func EnableEmbeddings(app core.App, cfg EmbedConfig) *Embedder {
 		return e.Next()
 	})
 	app.OnRecordAfterUpdateSuccess("inspirations").BindFunc(func(e *core.RecordEvent) error {
-		// Only a replaced file needs a new vector; every other edit (and the colors save) does not.
-		if e.Record.GetString("image") != e.Record.Original().GetString("image") && m.consents(e.Record.GetString("user_id")) {
+		// Only a replaced file or a new crop needs a new vector; every other edit (and the colors save) does not.
+		o := e.Record.Original()
+		if (e.Record.GetString("image") != o.GetString("image") || basisOf(e.Record) != basisOf(o)) && m.consents(e.Record.GetString("user_id")) {
 			m.enqueue(e.Record.Id)
 		}
 		return e.Next()
@@ -185,7 +186,7 @@ func (m *Embedder) take(kind, uid string, limit int) bool {
 func (m *Embedder) needs(r *core.Record) bool {
 	f, err := m.app.FindFirstRecordByData("image_features", "inspiration_id", r.Id)
 	return err != nil || f.GetString("vec") == "" || f.GetString("model") != m.cfg.Model ||
-		f.GetInt("dim") != m.cfg.Dim || f.GetString("image") != r.GetString("image")
+		f.GetInt("dim") != m.cfg.Dim || f.GetString("image") != r.GetString("image") || f.GetString("basis") != basisOf(r)
 }
 
 // Backfill queues every image of every consenting user that lacks a current vector, and returns when
@@ -246,6 +247,10 @@ func (m *Embedder) embedOne(id string) error {
 	if err != nil {
 		return err
 	}
+	basis := basisOf(r)
+	if img, err = viewOf(img, r); err != nil {
+		return err
+	}
 	// Reading the thumbnail can wait for the shared slot: ask for the consent again just before the upload.
 	if !m.consents(uid) {
 		return nil
@@ -261,8 +266,8 @@ func (m *Embedder) embedOne(id string) error {
 		return err
 	}
 	// The user may have switched it off, deleted the image or replaced the file while we waited.
-	if r, err = m.app.FindRecordById("inspirations", id); err != nil || r.GetString("image") != name || !m.consents(uid) {
-		return nil
+	if r, err = m.app.FindRecordById("inspirations", id); err != nil || r.GetString("image") != name || basisOf(r) != basis || !m.consents(uid) {
+		return nil // a new crop queued the image again
 	}
 	featMu.Lock()
 	defer featMu.Unlock()
@@ -274,6 +279,7 @@ func (m *Embedder) embedOne(id string) error {
 		f.Set("phash", "")
 	}
 	f.Set("image", name)
+	f.Set("basis", basis)
 	f.Set("vec", encodeVec(vec))
 	f.Set("model", m.cfg.Model)
 	f.Set("dim", len(vec))

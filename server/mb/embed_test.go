@@ -320,6 +320,7 @@ func TestEmbedFailureNeverBreaksUpload(t *testing.T) {
 	e, emb := embedEnv(t, f, mb.EmbedConfig{})
 	u, tok := e.user("a@x.gr")
 	e.setEmbed(u.Id, true)
+	e.settle(emb) // the consent's Backfill must not race the upload for the two failures
 	r := e.uploadImage(tok, map[string]string{"user_id": u.Id}, solid(16, 16, red))
 	e.settle(emb)
 	if e.vecOf(r.Id) != nil {

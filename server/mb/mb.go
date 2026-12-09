@@ -37,6 +37,7 @@ func Register(app core.App) {
 	})
 	bindThumbs(app)
 	bindSemantic(app)
+	bindConcepts(app)
 
 	app.OnServe().BindFunc(func(se *core.ServeEvent) error {
 		se.Router.BindFunc(thumbOnDemand)
@@ -52,6 +53,7 @@ func Register(app core.App) {
 		g.POST("/images/signed", handleSignedImages)
 		bindSemanticRoutes(g)
 		bindSummaryRoutes(g)
+		bindConceptsRoutes(g)
 		bindShare(se)
 		bindMCP(se)
 		bindOAuth(se)
