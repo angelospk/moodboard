@@ -17,36 +17,16 @@
 // shared cache may keep that answer. Off (the default), nothing changes.
 
 import { checkSigned } from './sign.js';
+import { cfImageOptions, parseWidth, pickFormat, SIZES } from './policy.js';
 
-/** Does the Accept header name this media type itself, with q above 0? A wildcard (image/*, a
- *  Safari header that also matches AVIF) does not count: only a named type proves support. */
-function listed(accept, type) {
-	return accept.split(',').some((part) => {
-		const [range, ...params] = part.trim().toLowerCase().split(';').map((x) => x.trim());
-		const q = params.find((p) => p.startsWith('q='));
-		return range === type && (q === undefined || Number.parseFloat(q.slice(2)) > 0);
-	});
-}
-
-/** The output format for an Accept header. Cloudflare's format 'auto' keeps a PNG source as PNG
- *  (measured: 125 KB instead of 8 KB), so the format is chosen here. A missing header gets WebP.
- *  `avif: false` never picks AVIF (the public images use WebP: it encodes faster on a cold request). */
-export function pickFormat(accept, { avif = true } = {}) {
-	if (!accept) return 'webp';
-	if (avif && listed(accept, 'image/avif')) return 'avif';
-	return listed(accept, 'image/webp') ? 'webp' : 'jpeg';
-}
+export { pickFormat, SIZES };
 
 // Record ids: PocketBase ids (a-z0-9) and the UUIDs imported from Supabase (with dashes).
 const FILE_PATH = /^\/mbinspirations\/[a-z0-9-]+\/[^/]+$/;
-/** Sizes the app may ask for, and the quality of each. Any other ?w passes through unchanged. */
-export const SIZES = { 480: 75, 2048: 82, 4096: 85 };
 
-/** The size to make, or null when this request is not a resize request. */
+/** The size to make, or null when this request is not a resize request. Any other ?w passes through. */
 export function parseTarget(url) {
-	if (!FILE_PATH.test(url.pathname)) return null;
-	const w = url.searchParams.get('w');
-	return w !== null && Object.hasOwn(SIZES, w) ? { width: Number(w), quality: SIZES[w] } : null;
+	return FILE_PATH.test(url.pathname) ? parseWidth(url) : null;
 }
 
 const CACHE = 'public, max-age=31536000, immutable';
@@ -131,13 +111,9 @@ export async function handle(request, { fetch, env = {}, now = Date.now, cache, 
 	const origin = new URL(url);
 	origin.search = '';
 	const accept = request.headers.get('accept') || '*/*';
-	const format = pickFormat(request.headers.get('accept'));
 	let res = null;
 	try {
-		res = await fetch(origin, {
-			headers: { accept },
-			cf: { image: { width: target.width, fit: 'scale-down', format, quality: target.quality, metadata: 'none' } }
-		});
+		res = await fetch(origin, { headers: { accept }, cf: { image: cfImageOptions(target, request.headers.get('accept')) } });
 	} catch {
 		// e.g. the free transformation quota is used up: fall through to the stored file
 	}

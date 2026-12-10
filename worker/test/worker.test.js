@@ -37,9 +37,16 @@ const get = (url, headers = {}) => new Request(url, { headers });
 
 describe('parseTarget', () => {
 	it('knows public file URLs and their size', () => {
-		expect(parseTarget(new URL(FILE))).toEqual({ width: 1600 });
-		expect(parseTarget(new URL(FILE + '?thumb=480x0'))).toEqual({ width: 480 });
-		expect(parseTarget(new URL(FILE + '?thumb=hi'))).toEqual({ width: 4096 });
+		// Old ?thumb= names: none = 2048, 480x0 = 480, hi = 4096 (same sizes and qualities as ?w=).
+		expect(parseTarget(new URL(FILE))).toEqual({ width: 2048, quality: 82 });
+		expect(parseTarget(new URL(FILE + '?thumb=480x0'))).toEqual({ width: 480, quality: 75 });
+		expect(parseTarget(new URL(FILE + '?thumb=hi'))).toEqual({ width: 4096, quality: 85 });
+	});
+	it('reads ?w= like the private images (it wins over ?thumb=)', () => {
+		expect(parseTarget(new URL(FILE + '?w=480'))).toEqual({ width: 480, quality: 75 });
+		expect(parseTarget(new URL(FILE + '?w=2048&v=0123456789abcdef'))).toEqual({ width: 2048, quality: 82 });
+		expect(parseTarget(new URL(FILE + '?w=4096'))).toEqual({ width: 4096, quality: 85 });
+		expect(parseTarget(new URL(FILE + '?w=480&thumb=hi'))).toEqual({ width: 480, quality: 75 });
 	});
 	it('ignores everything else', () => {
 		for (const u of [
@@ -47,7 +54,11 @@ describe('parseTarget', () => {
 			'https://x.dev/api/mb/public/proj1/files/ins1/extra',
 			'https://x.dev/api/mb/public/proj1/files/',
 			'https://x.dev/api/collections/inspirations/records',
-			FILE + '?thumb=999x0'
+			FILE + '?thumb=999x0',
+			FILE + '?w=1600',
+			FILE + '?w=',
+			FILE + '?w=toString',
+			FILE + '?w=999&thumb=480x0'
 		]) {
 			expect(parseTarget(new URL(u))).toBeNull();
 		}
@@ -81,10 +92,11 @@ describe('handle', () => {
 		expect(calls).toHaveLength(1);
 		expect(calls[0].url).toBe(FILE);
 		// The format follows the Accept header ('auto' would keep a PNG as PNG).
-		expect(calls[0].init.cf.image).toEqual({ width: 1600, fit: 'scale-down', format: 'avif', quality: 85, metadata: 'none' });
+		expect(calls[0].init.cf.image).toEqual({ width: 2048, fit: 'scale-down', format: 'avif', quality: 82, metadata: 'none' });
 		expect(calls[0].init.headers.accept).toBe('image/avif,image/webp');
 		expect(deps.cache.m.size).toBe(1);
-		expect([...deps.cache.m.keys()][0]).toContain('w=1600');
+		expect([...deps.cache.m.keys()][0]).toContain('w=2048');
+		expect([...deps.cache.m.keys()][0]).toContain('f=avif');
 		// The key holds the version the origin named: a copy stored before a crop change is never read.
 		expect([...deps.cache.m.keys()][0]).toContain('ver=ver00001');
 	});
@@ -114,7 +126,7 @@ describe('handle', () => {
 		expect(calls).toHaveLength(2);
 	});
 
-	it('does not serve a stored type the client cannot decode', async () => {
+	it('does not serve a stored type the client cannot decode: the cache is kept per format', async () => {
 		const { calls, deps } = setup([ok('image/avif'), ok('image/jpeg')]);
 		const c = ctx();
 		await handle(get(FILE, { accept: 'image/avif,image/webp' }), ENV, c, deps); // stores avif
@@ -122,7 +134,7 @@ describe('handle', () => {
 		const res = await handle(get(FILE, { accept: 'image/jpeg;q=1, image/avif;q=0' }), ENV, ctx(), deps);
 		expect(res.headers.get('content-type')).toBe('image/jpeg');
 		expect(calls).toHaveLength(2);
-		expect(calls[1].init?.cf?.image).toBeUndefined(); // the plain origin file
+		expect(calls[1].init.cf.image.format).toBe('jpeg'); // its own render, not the stored AVIF
 	});
 
 	it('uses 480 px for thumbnails, kept apart from full size', async () => {
@@ -131,7 +143,7 @@ describe('handle', () => {
 		await handle(get(FILE + '?thumb=480x0', { accept: 'image/webp' }), ENV, c, deps);
 		await handle(get(FILE, { accept: 'image/webp' }), ENV, c, deps);
 		await c.done();
-		expect(calls.map((x) => x.init.cf.image.width)).toEqual([480, 1600]);
+		expect(calls.map((x) => x.init.cf.image.width)).toEqual([480, 2048]);
 	});
 
 	it('passes a 404 through and never caches it (private or missing board)', async () => {
@@ -378,7 +390,7 @@ describe('stale while revalidate', () => {
 		expect(stale.text).toBe('IMG');
 		expect(stale.res.headers.get('cache-control')).toBe('private, max-age=0');
 		expect(calls).toHaveLength(2);
-		expect(calls[1].init.cf.image.width).toBe(1600);
+		expect(calls[1].init.cf.image.width).toBe(2048);
 		expect(deps.cache.m.size).toBe(0);
 		const next = await run(get(FILE, { accept: 'image/webp' }), deps);
 		expect(next.res.status).toBe(404);

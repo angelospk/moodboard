@@ -37,7 +37,7 @@ describe('public boards', () => {
 		let board = await loadPublic(project, URL_);
 		expect(board.project.name).toBe('Κοινό');
 		expect(board.inspirations[0]).toMatchObject({ id: ins, note: 'φως', tags: ['ξύλο'], source_url: null });
-		const img = await fetch(publicImageUrl(project, ins, URL_));
+		const img = await fetch(publicImageUrl(project, ins, undefined, URL_));
 		expect(img.status).toBe(200);
 		expect(img.headers.get('content-type')).toBe('image/png');
 
@@ -52,6 +52,6 @@ describe('public boards', () => {
 
 		await saveShare(pb, project, { public: false });
 		await expect(loadPublic(project, URL_)).rejects.toThrow(/δεν είναι δημόσιο/);
-		expect((await fetch(publicImageUrl(project, ins, URL_))).status).toBe(404);
+		expect((await fetch(publicImageUrl(project, ins, undefined, URL_))).status).toBe(404);
 	});
 });

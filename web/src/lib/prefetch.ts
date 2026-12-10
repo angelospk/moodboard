@@ -82,3 +82,29 @@ export class Prefetcher {
 		img.src = url;
 	}
 }
+
+/** Warms one card's viewer copy the moment a pointer goes down on it (150-250 ms before the click
+ *  opens the panel or the viewer). Used by both the user's map and the public board. */
+export class CardWarmer {
+	private img: ImgLike | null = null;
+
+	constructor(
+		private make: () => ImgLike = () => new Image(),
+		private skip: () => boolean = saveData
+	) {}
+
+	warm(url: string | null | undefined): void {
+		if (!url || this.skip() || this.img?.src === url) return;
+		const img = this.make();
+		img.decoding = 'async';
+		img.fetchPriority = 'high';
+		img.src = url;
+		this.img = img;
+	}
+
+	/** Abort the warm-up and forget it. */
+	stop(): void {
+		if (this.img) this.img.src = '';
+		this.img = null;
+	}
+}

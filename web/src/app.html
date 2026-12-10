@@ -39,7 +39,7 @@
 								var im = new Image();
 								im.decoding = 'async';
 								if (idx < 6) im.fetchPriority = 'high';
-								im.src = pu + '/files/' + encodeURIComponent(i.id) + '?thumb=480x0';
+								im.src = pu + '/files/' + encodeURIComponent(i.id) + '?w=480' + (i.ver ? '&v=' + encodeURIComponent(i.ver) : '');
 								return im;
 							});
 						})

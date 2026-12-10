@@ -4,8 +4,9 @@
 // sent through the tunnel for every viewer. This Worker lets Cloudflare do it:
 //   - it asks the VPS once per image and size (the VPS still decides public/private: a 404 passes
 //     through and is never cached),
-//   - Cloudflare resizes the image (cf.image) to 1600 px (480 px for ?thumb=480x0, 4096 px for ?thumb=hi), converts it to
-//     AVIF/WebP when the client accepts it, and drops all metadata (GPS, camera) in the same step,
+//   - Cloudflare resizes the image (cf.image) to ?w=480|2048|4096 with the same sizes, qualities and
+//     AVIF/WebP/JPEG choice as the private images (policy.js; the old ?thumb=480x0 / none / ?thumb=hi
+//     still mean 480 / 2048 / 4096), and drops all metadata (GPS, camera) in the same step,
 //   - the result is kept at the edge for TTL seconds, and a browser gets only the freshness that is
 //     left, so turning a board private takes effect within about TTL seconds. Cloudflare documents a
 //     one-hour minimum for its own cache of resized images; the VPS answer is "private", which keeps
@@ -33,12 +34,18 @@
 // header) the old path below is used. Without RESOLVE_SECRET or IMAGES, or when anything fails, the old
 // path (origin streams the cleaned file, then Cloudflare resizes it) answers.
 //
-// The same call returns `ver`, the version of the picture a visitor gets now (it changes with the crop).
-// It is asked on every image request, before the cache is read, and the cache key holds it: after an
-// owner crops an image, no copy stored earlier can answer. When the version cannot be confirmed (no
-// secret, error, timeout, an origin that sends none) the cache is neither read nor written.
+// The same call returns `ver`, the version of the picture a visitor gets now (it changes with the crop),
+// and the cache key holds it: after an owner crops an image, no copy stored earlier can answer. A copy
+// is only ever stored under a version the origin confirmed.
+// The board JSON names each picture's `ver` too, and the app puts it in the image URL (?v=). With a
+// well-formed ?v= the cache is read first, under that version, and a fresh copy answers with no call to
+// the origin at all; only a miss or a stale copy asks it. A miss is stored only when the origin names
+// the same version (a stale or forged ?v= gets the current picture, never stored). A stale copy's
+// refresh deletes it when the origin no longer names that version (recropped) or says 404 (private).
+// Without ?v= (old URLs) the version is asked first, as before. When it cannot be confirmed (no secret,
+// error, timeout, an origin that sends none) the cache is neither read nor written.
 
-import { pickFormat } from './images.js';
+import { cfImageOptions, parseWidth, pickFormat, SIZES } from './policy.js';
 
 export const TTL = 60;
 /** How long past TTL an old copy may still be served once, while a fresh one is fetched in the background. */
@@ -52,13 +59,15 @@ const VERSION = /^[A-Za-z0-9]{8,64}$/;
 const FILE_PATH = /^\/api\/mb\/public\/[^/]+\/files\/[^/]+$/;
 const BOARD_PATH = /^\/api\/mb\/public\/[^/]+$/;
 
-/** The size to serve, or null when this request is not a public image. */
+/** The size to serve, or null when this request is not a public image. ?w= as for the private images;
+ *  without it the old ?thumb= names (none, 480x0, hi) still work. */
 export function parseTarget(url) {
 	if (!FILE_PATH.test(url.pathname)) return null;
+	if (url.searchParams.has('w')) return parseWidth(url);
 	const thumb = url.searchParams.get('thumb');
-	if (thumb === null) return { width: 1600 };
-	if (thumb === 'hi') return { width: 4096 }; // asked only when a visitor zooms in the viewer
-	return thumb === '480x0' ? { width: 480 } : null;
+	if (thumb === null) return { width: 2048, quality: SIZES[2048] };
+	if (thumb === '480x0') return { width: 480, quality: SIZES[480] };
+	return thumb === 'hi' ? { width: 4096, quality: SIZES[4096] } : null; // hi: only when a visitor zooms in
 }
 
 /** Does an Accept header allow this media type? A missing header allows everything; q=0 forbids. */
@@ -171,15 +180,7 @@ async function resizeFromBucket(env, where, target, accept, fetch) {
 	try {
 		res = await fetch(`${env.IMAGES}/${src.split('/').map(encodeURIComponent).join('/')}`, {
 			headers: { accept: accept || '*/*' },
-			cf: {
-				image: {
-					width: target.width,
-					fit: 'scale-down',
-					format: pickFormat(accept, { avif: false }),
-					quality: target.width === 480 ? 75 : 80,
-					metadata: 'none'
-				}
-			}
+			cf: { image: cfImageOptions(target, accept) }
 		});
 	} catch {
 		return null;
@@ -238,11 +239,15 @@ export async function handle(request, env, ctx, { fetch, cache, now = Date.now }
 	}
 
 	const accept = request.headers.get('accept');
-	// The origin names the current version of the picture (it changes with the crop) before the cache
-	// is read, and the key holds it: a copy stored before a crop can never answer after it. Without a
-	// confirmed version nothing is read from the cache or written to it.
-	const where = await resolveKey(env, url.pathname, fetch);
-	const key = where ? new Request(`${env.ORIGIN}${url.pathname}?w=${target.width}&ver=${where.ver}`) : null;
+	const format = pickFormat(accept);
+	const keyFor = (ver) => new Request(`${env.ORIGIN}${url.pathname}?w=${target.width}&ver=${ver}&f=${format}`);
+	// With a well-formed ?v= (from the board JSON) the cache is read first: a fresh copy needs no call to
+	// the origin. Without it the origin names the version first, and nothing is read or written unless it does.
+	const reqVer = url.searchParams.get('v');
+	const hasValidVer = typeof reqVer === 'string' && VERSION.test(reqVer);
+	let where = hasValidVer ? undefined : await resolveKey(env, url.pathname, fetch);
+	const keyVer = hasValidVer ? reqVer : where?.ver;
+	const key = keyVer ? keyFor(keyVer) : null;
 	const hit = key ? await cache.match(key) : null;
 	if (hit) {
 		const age = ageOf(hit, now);
@@ -255,7 +260,10 @@ export async function handle(request, env, ctx, { fetch, cache, now = Date.now }
 			const copy = hit.clone();
 			refresh(key, ctx, async () => {
 				await markServed(cache, key, copy);
-				const out = await render(env, originUrl, target, accept, fetch, where);
+				// Ask the origin again: the copy goes when the board went private or the picture changed.
+				const current = hasValidVer ? await resolveKey(env, url.pathname, fetch) : where;
+				if (!current || current.ver !== keyVer) return void (await cache.delete(key));
+				const out = await render(env, originUrl, target, accept, fetch, current);
 				if (out.gone) await cache.delete(key);
 				else if (usable(out.res, accept)) await store(cache, key, out.res.body, out.res.headers.get('content-type') || 'application/octet-stream', now);
 			});
@@ -263,7 +271,10 @@ export async function handle(request, env, ctx, { fetch, cache, now = Date.now }
 		}
 	}
 
-	const inflightKey = `${key ? key.url : `${originUrl}|w=${target.width}`}|${pickFormat(accept, { avif: false })}`;
+	if (hasValidVer) where = await resolveKey(env, url.pathname, fetch);
+	// Stored only under a version the origin confirmed: a stale or forged ?v= gets the current picture, unkept.
+	const storeKey = where && where.ver === keyVer ? key : null;
+	const inflightKey = `${storeKey ? storeKey.url : `${originUrl}|w=${target.width}|ver=${where?.ver ?? ''}`}|${format}`;
 	let pending = inflightRenders.get(inflightKey);
 	if (!pending) {
 		pending = render(env, originUrl, target, accept, fetch, where)
@@ -276,11 +287,14 @@ export async function handle(request, env, ctx, { fetch, cache, now = Date.now }
 			})
 			.finally(() => inflightRenders.delete(inflightKey));
 		inflightRenders.set(inflightKey, pending);
+		// Keep the render alive until it settles, also when the visitor who started it goes away:
+		// otherwise the entry could stay in the map and later visitors would wait on a dead render.
+		ctx.waitUntil(pending.catch(() => {}));
 	}
 	const out = await pending;
 	if (out.gone) return out.gone.clone(); // private or unknown: never cached, no retry
 	if (out.buf === null) return fetch(originUrl); // the resizer failed or type unusable: serve plain (stripped) file
-	if (key) ctx.waitUntil(store(cache, key, out.buf, out.type, now));
+	if (storeKey) ctx.waitUntil(store(cache, storeKey, out.buf, out.type, now));
 	return forBrowser(out.buf, out.type, TTL);
 }
 
@@ -296,10 +310,7 @@ async function render(env, originUrl, target, accept, fetch, where) {
 	if (!res) {
 		try {
 			// The format comes from the Accept header (see pickFormat): Cloudflare's "auto" keeps a PNG as PNG.
-			res = await fetch(originUrl, {
-				headers: { accept: accept || '*/*' },
-				cf: { image: { width: target.width, fit: 'scale-down', format: pickFormat(accept), quality: 85, metadata: 'none' } }
-			});
+			res = await fetch(originUrl, { headers: { accept: accept || '*/*' }, cf: { image: cfImageOptions(target, accept) } });
 		} catch {
 			// e.g. the free transformation quota is used up: fall through to the plain file
 		}

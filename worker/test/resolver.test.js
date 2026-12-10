@@ -62,7 +62,7 @@ describe('public image from the image bucket', () => {
 		expect(calls[0].url).toBe(`${FILE}/src`);
 		expect(calls[0].headers['x-mb-resolve']).toBe('s3cret');
 		expect(calls[1].url).toBe(`${IMAGES}/${KEY}`);
-		expect(calls[1].init.cf.image).toEqual({ width: 1600, fit: 'scale-down', format: 'webp', quality: 80, metadata: 'none' });
+		expect(calls[1].init.cf.image).toEqual({ width: 2048, fit: 'scale-down', format: 'avif', quality: 82, metadata: 'none' });
 		expect(res.headers.get('cache-control')).toBe('private, max-age=60');
 		expect(deps.cache.m.size).toBe(1);
 	});
@@ -118,13 +118,14 @@ describe('public image from the image bucket', () => {
 		}
 	});
 
-	it('chooses WebP, or JPEG when the client does not list WebP', async () => {
+	it('chooses AVIF, then WebP, then JPEG, like the private images', async () => {
 		const formatFor = async (accept) => {
 			const n = net();
 			await run(get(FILE, accept === undefined ? {} : { accept }), ENV, n.deps);
 			return n.calls[1].init.cf.image.format;
 		};
-		expect(await formatFor('image/avif,image/webp')).toBe('webp');
+		expect(await formatFor('image/avif,image/webp')).toBe('avif');
+		expect(await formatFor('image/webp')).toBe('webp');
 		expect(await formatFor(undefined)).toBe('webp');
 		expect(await formatFor('image/jpeg')).toBe('jpeg');
 		expect(await formatFor('image/*;q=0.8')).toBe('jpeg');
@@ -174,7 +175,7 @@ describe('public image from the image bucket', () => {
 			expect(text).not.toBe('RAW');
 			const last = n.calls.at(-1);
 			expect(last.url).toBe(FILE);
-			expect(last.init.cf.image.width).toBe(1600);
+			expect(last.init.cf.image.width).toBe(2048);
 		});
 	}
 

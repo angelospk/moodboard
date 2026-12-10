@@ -132,17 +132,7 @@ func EnableEmbeddings(app core.App, cfg EmbedConfig) *Embedder {
 	for i := 0; i < embedWorkers; i++ {
 		go func() {
 			for id := range m.queue {
-				m.process(id)
-				m.qMu.Lock()
-				delete(m.inQueue, id)
-				_, again := m.requeue[id]
-				if again {
-					delete(m.requeue, id)
-				}
-				m.qMu.Unlock()
-				if again {
-					m.enqueue(id, false)
-				}
+				m.drain(id, m.process)
 				m.wg.Done()
 			}
 		}()
@@ -209,6 +199,30 @@ func (m *Embedder) markQueued(id string, forceRequeue bool) bool {
 	}
 	m.inQueue[id] = struct{}{}
 	return true
+}
+
+// drain processes id, then again while a newer file or crop arrived during the run. The id stays
+// marked as queued the whole time, so the deferred run cannot be lost to a full queue.
+func (m *Embedder) drain(id string, process func(string)) {
+	for {
+		process(id)
+		m.qMu.Lock()
+		_, again := m.requeue[id]
+		delete(m.requeue, id)
+		if !again {
+			delete(m.inQueue, id)
+		}
+		m.qMu.Unlock()
+		if !again {
+			return
+		}
+		select {
+		case <-m.stop:
+			m.unmarkQueued(id) // the next Backfill finds it
+			return
+		default:
+		}
+	}
 }
 
 func (m *Embedder) unmarkQueued(id string) {

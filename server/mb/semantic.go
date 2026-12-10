@@ -1,12 +1,14 @@
 package mb
 
 import (
+	"database/sql"
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
 	"math"
 	"net/http"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -75,6 +77,8 @@ type idxBuild struct {
 	gen  uint64
 	ix   *userIndex
 	err  error
+	// superseded: a change landed during the build, so waiters must not get its result.
+	superseded bool
 }
 
 // The key is the user id alone: a hook gets another core.App value than a request does (a wrapper
@@ -242,6 +246,7 @@ func upsertIndexFeature(rootApp, hookApp core.App, f *core.Record) {
 	}
 	idxCache.Lock()
 	idxCache.gen[uid]++
+	myGen := idxCache.gen[uid]
 	ix := idxCache.m[uid]
 	idxCache.Unlock()
 	if ix == nil {
@@ -250,7 +255,11 @@ func upsertIndexFeature(rootApp, hookApp core.App, f *core.Record) {
 	insID := f.GetString("inspiration_id")
 	ins, err := hookApp.FindRecordById("inspirations", insID)
 	if err != nil {
-		deleteIndexEntry(uid, insID)
+		if errors.Is(err, sql.ErrNoRows) {
+			deleteIndexEntry(uid, insID)
+		} else {
+			dropIndex(uid) // a passing DB error: rebuild later rather than lose a valid entry
+		}
 		return
 	}
 	model := ""
@@ -268,25 +277,42 @@ func upsertIndexFeature(rootApp, hookApp core.App, f *core.Record) {
 		}
 		h, hasH = parseHash(f.GetString("phash"))
 	}
+	// Lock order is idxCache before ix.mu everywhere (nothing takes idxCache while holding ix.mu).
+	// Holding the read lock keeps a delete or move from landing between the check and the insert.
+	idxCache.RLock()
+	if idxCache.m[uid] != ix {
+		idxCache.RUnlock()
+		return // dropped or rebuilt meanwhile: the new index reads the DB itself
+	}
+	current := idxCache.gen[uid] == myGen
 	ix.mu.Lock()
 	if model != "" && ix.model != "" && ix.model != model {
 		ix.mu.Unlock()
+		idxCache.RUnlock()
 		dropIndex(uid)
 		return
 	}
 	i, ok := ix.byID[insID]
 	if !ok {
+		if !current {
+			// Another change (maybe a delete of this image) came after this one: do not bring it back.
+			ix.mu.Unlock()
+			idxCache.RUnlock()
+			dropIndex(uid)
+			return
+		}
 		i = len(ix.entries)
 		ix.entries = append(ix.entries, vecEntry{id: insID, project: ins.GetString("project_id"), vecPos: -1})
 		ix.byID[insID] = i
-	} else {
-		ix.entries[i].project = ins.GetString("project_id")
 	}
+	// An existing entry keeps its project: moves are applied by updateIndexProject, and this record
+	// may be older than a move that already landed.
 	ix.entries[i].basis = basis
 	ix.entries[i].hash = h
 	ix.entries[i].hasHash = hasH
 	fits := ix.setVecLocked(i, vec)
 	ix.mu.Unlock()
+	idxCache.RUnlock()
 	if !fits {
 		dropIndex(uid)
 	}
@@ -306,61 +332,73 @@ func userIdx(app core.App, uid string) (*userIndex, error) {
 		return ix, nil
 	}
 
-	var b *idxBuild
-	var gen uint64
-	idxCache.Lock()
-	if ix = idxCache.m[uid]; ix != nil {
-		idxCache.clock++
-		ix.lastUsed = idxCache.clock
-		idxCache.Unlock()
-		return ix, nil
-	}
-	gen = idxCache.gen[uid]
-	if idxBuildHook == nil {
-		if existing := idxCache.building[uid]; existing != nil && existing.gen == gen {
+	for {
+		var b *idxBuild
+		var gen uint64
+		idxCache.Lock()
+		if ix = idxCache.m[uid]; ix != nil {
+			idxCache.clock++
+			ix.lastUsed = idxCache.clock
 			idxCache.Unlock()
-			<-existing.done
-			return existing.ix, existing.err
+			return ix, nil
 		}
-		b = &idxBuild{done: make(chan struct{}), gen: gen}
-		idxCache.building[uid] = b
-	}
-	idxCache.Unlock()
+		gen = idxCache.gen[uid]
+		if idxBuildHook == nil {
+			if existing := idxCache.building[uid]; existing != nil && existing.gen == gen {
+				idxCache.Unlock()
+				<-existing.done
+				if existing.superseded {
+					continue // built from data older than a change: look again
+				}
+				return existing.ix, existing.err
+			}
+			b = &idxBuild{done: make(chan struct{}), gen: gen}
+			idxCache.building[uid] = b
+		}
+		idxCache.Unlock()
 
-	ix, err := buildUserIdx(app, uid)
-	if err != nil {
+		ix, err := buildUserIdx(app, uid)
+		if err != nil {
+			if b != nil {
+				b.err = err
+				idxCache.Lock()
+				if idxCache.building[uid] == b {
+					delete(idxCache.building, uid)
+				}
+				idxCache.Unlock()
+				close(b.done)
+			}
+			return nil, err
+		}
+
+		idxCache.Lock()
+		current := gen == idxCache.gen[uid]
+		if current {
+			if len(idxCache.m) >= idxMaxUsers {
+				evictOldestIdxLocked()
+			}
+			idxCache.clock++
+			ix.lastUsed = idxCache.clock
+			idxCache.m[uid] = ix
+		}
 		if b != nil {
-			b.err = err
-			idxCache.Lock()
+			if current {
+				b.ix = ix
+			} else {
+				b.superseded = true
+			}
 			if idxCache.building[uid] == b {
 				delete(idxCache.building, uid)
 			}
-			idxCache.Unlock()
+		}
+		idxCache.Unlock()
+		if b != nil {
 			close(b.done)
 		}
-		return nil, err
+		// The builder itself answers with what it read (one request may race a change), but the
+		// index is not cached when superseded; waiters build again against the new generation.
+		return ix, nil
 	}
-
-	idxCache.Lock()
-	if gen == idxCache.gen[uid] {
-		if len(idxCache.m) >= idxMaxUsers {
-			evictOldestIdxLocked()
-		}
-		idxCache.clock++
-		ix.lastUsed = idxCache.clock
-		idxCache.m[uid] = ix
-	}
-	if b != nil {
-		b.ix = ix
-		if idxCache.building[uid] == b {
-			delete(idxCache.building, uid)
-		}
-	}
-	idxCache.Unlock()
-	if b != nil {
-		close(b.done)
-	}
-	return ix, nil
 }
 
 func evictOldestIdxLocked() {
@@ -410,8 +448,19 @@ func buildUserIdx(app core.App, uid string) (*userIndex, error) {
 		byID:    make(map[string]int, len(rows)),
 		embIdx:  make([]int, 0, len(rows)),
 	}
-	if expectedDim > 0 && len(rows) > 0 {
-		ix.vecs = make([]float32, 0, len(rows)*expectedDim)
+	// Only rows whose vector can count get a slab slot: hash-only rows must not reserve one.
+	eligible := 0
+	for _, r := range rows {
+		if r.FeatImage == r.Image && (model == "" || r.Model == model) && r.Vec != "" {
+			eligible++
+		}
+	}
+	if expectedDim > 0 {
+		// The configured size wins: an older vector of another size cannot claim the slab first.
+		ix.dim = expectedDim
+		if eligible > 0 {
+			ix.vecs = make([]float32, 0, eligible*expectedDim)
+		}
 	}
 	var rawBuf []byte
 	for _, r := range rows {
@@ -429,16 +478,14 @@ func buildUserIdx(app core.App, uid string) (*userIndex, error) {
 					d := n / 4
 					if ix.dim == 0 {
 						ix.dim = d
-						if len(ix.vecs) == 0 && len(rows) > 1 {
-							ix.vecs = make([]float32, 0, len(rows)*d)
-						}
+						ix.vecs = make([]float32, 0, eligible*d)
 					}
 					if d == ix.dim {
 						en.vecPos = len(ix.embIdx)
 						en.basis = r.Basis
 						ix.embIdx = append(ix.embIdx, idx)
 						base := len(ix.vecs)
-						ix.vecs = ix.vecs[:base+d]
+						ix.vecs = slices.Grow(ix.vecs, d)[:base+d]
 						dst := ix.vecs[base : base+d]
 						for j := 0; j < d; j++ {
 							dst[j] = math.Float32frombits(binary.LittleEndian.Uint32(rawBuf[4*j:]))

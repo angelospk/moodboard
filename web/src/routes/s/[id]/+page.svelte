@@ -11,7 +11,7 @@
 	import PocketBase, { BaseAuthStore } from 'pocketbase';
 	import { PB_URL } from '#lib/pb.js';
 	import { publicImageUrl } from '#lib/share.js';
-	import { neighborUrls } from '#lib/prefetch.js';
+	import { CardWarmer, neighborUrls } from '#lib/prefetch.js';
 	import { hostOf } from '#lib/sources.js';
 	import type { Inspiration } from '#lib/types.js';
 	import type { PageProps } from './$types';
@@ -32,7 +32,7 @@
 		return [...count].map(([tag, n]) => ({ tag, count: n })).sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
 	});
 	const colors = $derived(zoneColors(tagStats.map((t) => t.tag)));
-	const urlOf = (i: Inspiration) => publicImageUrl(data.id, i.id);
+	const urlOf = (i: Inspiration) => publicImageUrl(data.id, i.id, i.ver);
 	const hasNotes = $derived(items.some((i) => i.note || i.regions.length));
 	const selected = $derived(items.find((i) => i.id === selectedId) ?? null);
 	/** Only http(s) sources become links (a javascript: URL would run here). */
@@ -40,23 +40,15 @@
 	const noop = () => {};
 
 	// Pre-warm a card's viewer copy the moment the visitor starts pressing it (150-250ms head start before pointerup).
-	let warmImg: HTMLImageElement | null = null;
+	const warmer = new CardWarmer();
 	function warmCard(id: string) {
-		const url = publicImageUrl(data.id, id);
-		if (warmImg?.src === url) return;
-		const im = new Image();
-		im.decoding = 'async';
-		im.fetchPriority = 'high';
-		im.src = url;
-		warmImg = im;
+		const item = items.find((i) => i.id === id);
+		if (item) warmer.warm(urlOf(item));
 	}
 	onMount(() => () => {
 		const w = globalThis as { __mbThumbs?: unknown };
 		if (w.__mbThumbs) delete w.__mbThumbs;
-		if (warmImg) {
-			warmImg.src = '';
-			warmImg = null;
-		}
+		warmer.stop();
 	});
 
 	// A click on a card opens it full screen (a visitor cannot edit, so there is no panel).

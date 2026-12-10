@@ -72,7 +72,8 @@ export function toInspiration(r: RecordModel): Inspiration {
 		colors: toColors(r.colors),
 		group_with: r.group_with ?? '',
 		created_at: r.created_at,
-		updated_at: r.updated_at
+		updated_at: r.updated_at,
+		...(r.ver ? { ver: String(r.ver) } : {})
 	};
 }
 
@@ -367,28 +368,31 @@ function withWidth(url: string, w: string): string {
 	return u.toString();
 }
 
-/** The 480px-wide thumbnail of a server image URL; other URLs (local blob: previews) stay as they are. */
+/** Does this URL take the shared ?w=480|2048|4096 sizes? The private images on the CDN and the public
+ *  board images do (both Workers share worker/src/policy.js); the API's own /api/files/ URLs do not. */
+export function usesWidthParam(url: string, cdn: string): boolean {
+	return (!!cdn && url.startsWith(`${cdn}/`)) || /\/api\/mb\/public\/[^/]+\/files\/[^/]+$/.test(new URL(url).pathname);
+}
+
+/** The 480px-wide thumbnail of a server image URL; other URLs (local blob: previews) stay as they are.
+ *  Other query parts (?v=, a signature) are kept. */
 export function thumbUrl(url: string | null | undefined, cdn = IMAGE_CDN): string | null {
 	if (!url) return null;
 	if (!/^https?:/.test(url)) return url;
-	if (cdn && url.startsWith(`${cdn}/`)) {
-		// The image Worker on the CDN resizes the stored file and sends AVIF or WebP (see worker/src/images.js).
-		return withWidth(url, '480');
-	}
+	if (usesWidthParam(url, cdn)) return withWidth(url, '480');
 	const u = new URL(url);
 	u.searchParams.set('thumb', '480x0');
 	return u.toString();
 }
 
-/** The largest copy of an image URL, for zooming in the viewer: the CDN's 4096 px copy, the public
- *  board's large copy, or the API's original file. Other URLs (blob: previews) stay as they are. */
+/** The largest copy of an image URL, for zooming in the viewer: the 4096 px copy (CDN or public board),
+ *  or the API's original file. Other URLs (blob: previews) stay as they are. */
 export function hiResUrl(url: string | null | undefined, cdn = IMAGE_CDN): string | null {
 	if (!url) return null;
 	if (!/^https?:/.test(url)) return url;
-	if (cdn && url.startsWith(`${cdn}/`)) return withWidth(url, '4096');
+	if (usesWidthParam(url, cdn)) return withWidth(url, '4096');
 	const u = new URL(url);
-	if (/\/api\/mb\/public\/[^/]+\/files\/[^/]+$/.test(u.pathname)) u.searchParams.set('thumb', 'hi');
-	else u.searchParams.delete('thumb');
+	u.searchParams.delete('thumb');
 	return u.toString();
 }
 

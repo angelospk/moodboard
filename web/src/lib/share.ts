@@ -49,8 +49,11 @@ export function publicLink(projectId: string, origin = location.origin): string 
 	return `${origin}/s/${projectId}`;
 }
 
-export function publicImageUrl(projectId: string, id: string, base = PB_URL): string {
-	return `${base}/api/mb/public/${encodeURIComponent(projectId)}/files/${encodeURIComponent(id)}`;
+/** A public board image at 2048 px (thumbUrl/hiResUrl change ?w=). `ver` (from the board JSON) lets the
+ *  edge answer a cached copy without asking the server first. */
+export function publicImageUrl(projectId: string, id: string, ver?: string, base = PB_URL): string {
+	const v = ver ? `&v=${encodeURIComponent(ver)}` : '';
+	return `${base}/api/mb/public/${encodeURIComponent(projectId)}/files/${encodeURIComponent(id)}?w=2048${v}`;
 }
 
 /** Read a public board without a session. Throws «Το board δεν είναι δημόσιο.» when it is not. */

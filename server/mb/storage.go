@@ -12,20 +12,30 @@ import (
 
 // Storage limit. The image bucket (Cloudflare R2) is free up to 10 GB. A new inspiration is refused
 // once the stored files pass maxStoreBytes, so the free tier cannot be crossed by accident. The
-// size comes from one listing of the bucket, kept for storeTTL. Once warm, an expired measurement
-// is refreshed in the background (stale-while-revalidate) so uploads never stall for up to 20 s.
+// size comes from one listing of the bucket, kept for storeTTL. From storeRefreshAt on, a listing
+// runs in the background so a warm cache rarely expires and uploads do not wait. A cold or expired
+// size waits for a listing; concurrent callers share one listing.
 const (
 	storeTTL         = 10 * time.Minute
+	storeRefreshAt   = 8 * time.Minute
 	storeListTimeout = 20 * time.Second
 )
 
 var (
-	storeMu         sync.Mutex
-	maxStoreBytes   int64 = 8 << 30
-	storeBytes      int64
-	storeAt         time.Time
-	storeRefreshing bool
+	storeMu       sync.Mutex
+	maxStoreBytes int64 = 8 << 30
+	storeBytes    int64
+	storeAt       time.Time
+	storeCur      *storeFlight
+	listStoreSize = listBucketSize // replaced in tests
 )
+
+// storeFlight is one bucket listing that every caller in the meantime waits on.
+type storeFlight struct {
+	done  chan struct{}
+	total int64
+	err   error
+}
 
 func listBucketSize(app core.App) (int64, error) {
 	fsys, err := app.NewFilesystem()
@@ -48,38 +58,48 @@ func listBucketSize(app core.App) (int64, error) {
 	return total, nil
 }
 
-// storedBytes is the total size of the stored files, from the cache when fresh, or stale while
-// refreshing in the background once previously measured.
+// storedBytes is the total size of the stored files: from the cache while it is younger than
+// storeTTL, else from a listing (shared with concurrent callers).
 func storedBytes(app core.App) (int64, error) {
 	storeMu.Lock()
 	if !storeAt.IsZero() {
-		bytes := storeBytes
-		stale := time.Since(storeAt) >= storeTTL
-		if stale && !storeRefreshing {
-			storeRefreshing = true
-			go func() {
-				total, err := listBucketSize(app)
-				storeMu.Lock()
-				if err == nil {
-					storeBytes, storeAt = total, time.Now()
-				}
-				storeRefreshing = false
-				storeMu.Unlock()
-			}()
+		if age := time.Since(storeAt); age < storeTTL {
+			bytes := storeBytes
+			if age >= storeRefreshAt {
+				startStoreFlightLocked(app)
+			}
+			storeMu.Unlock()
+			return bytes, nil
+		}
+	}
+	f := startStoreFlightLocked(app)
+	storeMu.Unlock()
+	<-f.done
+	return f.total, f.err
+}
+
+// startStoreFlightLocked returns the running listing, or starts one. storeMu must be held.
+func startStoreFlightLocked(app core.App) *storeFlight {
+	if storeCur != nil {
+		return storeCur
+	}
+	f := &storeFlight{done: make(chan struct{})}
+	storeCur = f
+	list := listStoreSize
+	go func() {
+		total, err := list(app)
+		storeMu.Lock()
+		f.total, f.err = total, err
+		if err == nil {
+			storeBytes, storeAt = total, time.Now()
+		}
+		if storeCur == f {
+			storeCur = nil
 		}
 		storeMu.Unlock()
-		return bytes, nil
-	}
-	storeMu.Unlock()
-
-	total, err := listBucketSize(app)
-	if err != nil {
-		return 0, err
-	}
-	storeMu.Lock()
-	storeBytes, storeAt = total, time.Now()
-	storeMu.Unlock()
-	return total, nil
+		close(f.done)
+	}()
+	return f
 }
 
 // checkStoreRoom refuses a new inspiration while the store is over its limit. When the size cannot

@@ -60,6 +60,9 @@ export interface Inspiration {
 	colors: string[];
 	/** Another image of the user this one stays grouped with on the concept map ('' = none). */
 	group_with: string;
+	/** Public boards only: the picture's version (an opaque hash from the server). Image URLs carry it
+	 *  as ?v=, so the edge answers a cached copy without asking the server first. */
+	ver?: string;
 	created_at: string;
 	updated_at: string;
 }

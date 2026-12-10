@@ -74,6 +74,9 @@ func handlePublicBoard(e *core.RequestEvent) error {
 			"regions":    []any{},
 			"created_at": r.GetDateTime("created_at"),
 			"updated_at": r.GetDateTime("updated_at"),
+			// The picture's version (a hash, no file name or crop): image URLs carry it, so the
+			// Worker can answer a cached copy without asking this server first.
+			"ver": publicVersionOf(r),
 		}
 		nodes["i:"+r.Id] = true
 		if !hideNotes {
@@ -183,31 +186,37 @@ func handlePublicSrc(e *core.RequestEvent) error {
 	}
 	key, thumb := cropKeyOf(r, fullCrop), thumbKeyOf(r)
 	var fsys *filesystem.System
-	exists := func(k string) bool {
+	exists := func(k string) (bool, error) {
 		if _, ok := knownKeys.Load(k); ok {
-			return true
+			return true, nil
 		}
 		if fsys == nil {
-			var err error
-			if fsys, err = e.App.NewFilesystem(); err != nil {
-				return false
+			sys, err := e.App.NewFilesystem()
+			if err != nil {
+				return false, err
 			}
+			fsys = sys
 		}
 		ok, _ := fsys.Exists(k)
 		if ok {
 			knownKeys.Store(k, struct{}{})
 		}
-		return ok
+		return ok, nil
 	}
 	defer func() {
 		if fsys != nil {
 			fsys.Close()
 		}
 	}()
-	if !exists(key) {
+	// No filesystem is a passing failure: a 500 keeps the Worker from caching an answer without keys.
+	if ok, err := exists(key); err != nil {
+		return e.InternalServerError("", err)
+	} else if !ok {
 		key = ""
 	}
-	if !exists(thumb) {
+	if ok, err := exists(thumb); err != nil {
+		return e.InternalServerError("", err)
+	} else if !ok {
 		thumb = "" // making one here would wait for the decode slot
 	}
 	return e.JSON(http.StatusOK, map[string]string{"key": key, "thumb": thumb, "ver": ver})
@@ -324,7 +333,7 @@ func BackfillClean(app core.App, pause time.Duration, stop <-chan struct{}) int 
 	return made
 }
 
-// handlePublicFile serves one image of a public board (?thumb=480x0 for the card thumbnail).
+// handlePublicFile serves one image of a public board (?w=480 or ?thumb=480x0 for the card thumbnail).
 func handlePublicFile(e *core.RequestEvent) error {
 	r := publicImage(e)
 	if r == nil {
@@ -339,9 +348,12 @@ func handlePublicFile(e *core.RequestEvent) error {
 	key := r.BaseFilesPath() + "/" + name
 	// The download name is neutral: the stored name is the key to the original in the image bucket.
 	download := "image" + path.Ext(name)
+	// ?w=480 is the Worker's card size (same URL convention as the private images); ?thumb=480x0 the old one.
+	q := e.Request.URL.Query()
+	isThumb := q.Get("thumb") == shareThumb || q.Get("w") == "480"
 	if c := cropOf(r); c != nil {
 		// Only the crop leaves the server; with no cropped copy, nothing does (fail closed).
-		k, err := ensureCrop(e.App, fsys, r, c, e.Request.URL.Query().Get("thumb") == shareThumb, e.Request.Context().Done())
+		k, err := ensureCrop(e.App, fsys, r, c, isThumb, e.Request.Context().Done())
 		if err != nil || k == "" {
 			return publicNotFound(e)
 		}
@@ -352,7 +364,7 @@ func handlePublicFile(e *core.RequestEvent) error {
 		}
 		return nil
 	}
-	if e.Request.URL.Query().Get("thumb") == shareThumb {
+	if isThumb {
 		thumb := thumbKeyOf(r)
 		_, _ = ensureThumb(e.App, r, e.Request.Context().Done())
 		if ok, _ := fsys.Exists(thumb); ok {
