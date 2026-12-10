@@ -43,3 +43,6 @@ var (
 	OrientationOf          = orientationOf
 	PolygonMeetsUnitSquare = polygonMeetsUnitSquare
 )
+
+// ForgetKnownKeys empties the resolver's memory of stored files, for tests that remove one by hand.
+func ForgetKnownKeys() { knownKeys.Clear() }

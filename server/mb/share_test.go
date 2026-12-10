@@ -319,6 +319,7 @@ func TestPublicImageResolver(t *testing.T) {
 
 	// A missing thumbnail is reported as empty, and the request does not make one.
 	e.dropThumb(rec)
+	mb.ForgetKnownKeys() // in production a thumbnail stays while its record lives; this test removes it
 	w = e.rawWith("GET", url, good)
 	_ = json.Unmarshal(w.Body.Bytes(), &got)
 	if w.Code != 200 || got.Thumb != "" || e.thumbExists(rec) {

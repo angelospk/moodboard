@@ -223,3 +223,54 @@ func TestRecordEditKeepsTheCleanCopy(t *testing.T) {
 		t.Fatalf("clean copy after an edit: %v, before %v", after, before)
 	}
 }
+
+// A visitor who opens a public board makes the server prepare the clean copies of its images in the
+// background, so the Worker resizes them from the bucket instead of streaming the originals (a 10 MB PNG
+// took 25 s through the home connection). A private board's images get nothing.
+func TestPublicBoardViewPreparesCleanCopies(t *testing.T) {
+	f := newShareFixture(t)
+	alice, _ := f.e.app.FindAuthRecordByEmail("users", "alice@x.gr")
+	id := f.e.uploadFile(f.aTok, map[string]string{"user_id": alice.Id, "project_id": f.projA}, "a.jpg", "image/jpeg",
+		withSegments(plainJPEG(t), seg(0xE1, exifPayload(6, false, "SECRET-GPS"))))
+	mb.WaitThumbs()
+	mb.EnableResolver("s3cret")
+	t.Cleanup(func() { mb.EnableResolver("") })
+	f.set(t, map[string]any{"public": true})
+	if key, _, _ := resolve(t, f, id); key != "" {
+		t.Fatalf("clean copy before any view: %q", key)
+	}
+	if w := f.e.raw("GET", "/api/mb/public/"+f.projA); w.Code != 200 {
+		t.Fatalf("board: %d", w.Code)
+	}
+	mb.WaitThumbs()
+	key, _, _ := resolve(t, f, id)
+	if !strings.Contains(key, "/crops_") {
+		t.Fatalf("board view made no clean copy: key %q", key)
+	}
+}
+
+// At start the server prepares the missing clean copies of every image on a public board, and only those.
+func TestBackfillCleanCopiesOnlyOfPublicBoards(t *testing.T) {
+	f := newShareFixture(t)
+	alice, _ := f.e.app.FindAuthRecordByEmail("users", "alice@x.gr")
+	pub := f.e.uploadFile(f.aTok, map[string]string{"user_id": alice.Id, "project_id": f.projA}, "a.jpg", "image/jpeg", plainJPEG(t))
+	mb.WaitThumbs()
+	f.set(t, map[string]any{"public": true})
+	if n := mb.BackfillClean(f.e.app, 0, nil); n != 2 { // the fixture's image and this one
+		t.Fatalf("made %d clean copies, want 2", n)
+	}
+	mb.EnableResolver("s3cret")
+	t.Cleanup(func() { mb.EnableResolver("") })
+	if key, _, _ := resolve(t, f, pub); !strings.Contains(key, "/crops_") {
+		t.Fatalf("no clean copy after backfill: %q", key)
+	}
+	if n := mb.BackfillClean(f.e.app, 0, nil); n != 0 {
+		t.Fatalf("second run made %d, want 0", n)
+	}
+	f.set(t, map[string]any{"public": false})
+	f.e.uploadFile(f.aTok, map[string]string{"user_id": alice.Id, "project_id": f.projA}, "b.jpg", "image/jpeg", plainJPEG(t))
+	mb.WaitThumbs()
+	if n := mb.BackfillClean(f.e.app, 0, nil); n != 0 {
+		t.Fatalf("private board got %d clean copies", n)
+	}
+}

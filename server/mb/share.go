@@ -10,7 +10,9 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
@@ -111,6 +113,7 @@ func handlePublicBoard(e *core.RequestEvent) error {
 			positions[r.GetString("node_key")] = map[string]float64{"x": r.GetFloat("x"), "y": r.GetFloat("y")}
 		}
 	}
+	prepareClean(e.App, rows)
 	e.Response.Header().Set("Cache-Control", "no-store")
 	return e.JSON(http.StatusOK, map[string]any{
 		"project":      map[string]any{"name": p.GetString("name"), "description": p.GetString("description")},
@@ -178,19 +181,147 @@ func handlePublicSrc(e *core.RequestEvent) error {
 		// The bucket holds copies of the whole image: the Worker must ask for the cropped file instead.
 		return e.JSON(http.StatusOK, map[string]string{"key": "", "thumb": "", "ver": ver})
 	}
-	fsys, err := e.App.NewFilesystem()
-	if err != nil {
-		return e.InternalServerError("", err)
-	}
-	defer fsys.Close()
 	key, thumb := cropKeyOf(r, fullCrop), thumbKeyOf(r)
-	if ok, _ := fsys.Exists(key); !ok {
+	var fsys *filesystem.System
+	exists := func(k string) bool {
+		if _, ok := knownKeys.Load(k); ok {
+			return true
+		}
+		if fsys == nil {
+			var err error
+			if fsys, err = e.App.NewFilesystem(); err != nil {
+				return false
+			}
+		}
+		ok, _ := fsys.Exists(k)
+		if ok {
+			knownKeys.Store(k, struct{}{})
+		}
+		return ok
+	}
+	defer func() {
+		if fsys != nil {
+			fsys.Close()
+		}
+	}()
+	if !exists(key) {
 		key = ""
 	}
-	if ok, _ := fsys.Exists(thumb); !ok {
+	if !exists(thumb) {
 		thumb = "" // making one here would wait for the decode slot
 	}
 	return e.JSON(http.StatusOK, map[string]string{"key": key, "thumb": thumb, "ver": ver})
+}
+
+// knownKeys holds the storage keys of clean copies and thumbnails seen to exist. Such a file stays while
+// its record lives (pruneCrops keeps the clean copy, a new upload gets a new name, and a deleted record
+// fails the board check first), so the resolver, asked on every image request, checks storage only once
+// per file instead of twice per request (170-860 ms from the home server).
+var knownKeys sync.Map
+
+// cleaning holds the records whose clean copy a background job is making now.
+var cleaning sync.Map
+
+// cleanOne makes the record's missing clean copy and reports whether it made one. A cropped image needs
+// none: only its crop leaves the server, and the first view makes that.
+func cleanOne(app core.App, fsys *filesystem.System, r *core.Record, stop <-chan struct{}) bool {
+	key := cropKeyOf(r, fullCrop)
+	if cropOf(r) != nil || r.GetString("image") == "" {
+		return false
+	}
+	if _, ok := knownKeys.Load(key); ok {
+		return false
+	}
+	if _, busy := cleaning.LoadOrStore(r.Id, true); busy {
+		return false
+	}
+	defer cleaning.Delete(r.Id)
+	if ok, _ := fsys.Exists(key); ok {
+		knownKeys.Store(key, struct{}{})
+		return false
+	}
+	k, err := ensureClean(app, fsys, r, stop)
+	if err != nil {
+		app.Logger().Warn("clean copy failed", "record", r.Id, "error", err)
+		return false
+	}
+	if k == "" {
+		return false
+	}
+	knownKeys.Store(k, struct{}{})
+	return true
+}
+
+// prepareClean makes the missing clean copies of a public board's images in the background, when a
+// visitor opens the board: the Worker then resizes every size from the bucket, and the original never
+// streams through the home connection (a 10 MB PNG took 25 s).
+func prepareClean(app core.App, rows []*core.Record) {
+	var todo []*core.Record
+	for _, r := range rows {
+		if _, ok := knownKeys.Load(cropKeyOf(r, fullCrop)); !ok && cropOf(r) == nil && r.GetString("image") != "" {
+			todo = append(todo, r)
+		}
+	}
+	if len(todo) == 0 {
+		return
+	}
+	stop := appStop(app)
+	startJob(stop, func() {
+		fsys, err := app.NewFilesystem()
+		if err != nil {
+			return
+		}
+		defer fsys.Close()
+		for _, r := range todo {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			cleanOne(app, fsys, r, stop)
+		}
+	})
+}
+
+// BackfillClean makes the missing clean copies of every image on a public board, with a pause after each
+// one it makes, until stop is closed. It returns how many it made. It runs once at start.
+func BackfillClean(app core.App, pause time.Duration, stop <-chan struct{}) int {
+	projects, err := app.FindRecordsByFilter("projects", "public = true", "", 0, 0)
+	if err != nil {
+		app.Logger().Warn("clean copy backfill: list failed", "error", err)
+		return 0
+	}
+	fsys, err := app.NewFilesystem()
+	if err != nil {
+		app.Logger().Warn("clean copy backfill: filesystem failed", "error", err)
+		return 0
+	}
+	defer fsys.Close()
+	made := 0
+	for _, p := range projects {
+		rows, err := app.FindRecordsByFilter("inspirations", "project_id = {:p} && user_id = {:u} && image != ''", "", 0, 0,
+			dbx.Params{"p": p.Id, "u": p.GetString("user_id")})
+		if err != nil {
+			continue
+		}
+		for _, r := range rows {
+			select {
+			case <-stop:
+				return made
+			default:
+			}
+			if !cleanOne(app, fsys, r, stop) {
+				continue
+			}
+			made++
+			select {
+			case <-stop:
+				return made
+			case <-time.After(pause):
+			}
+		}
+	}
+	return made
 }
 
 // handlePublicFile serves one image of a public board (?thumb=480x0 for the card thumbnail).

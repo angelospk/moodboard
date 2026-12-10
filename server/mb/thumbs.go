@@ -67,19 +67,43 @@ func ensureThumb(app core.App, r *core.Record, done <-chan struct{}) (bool, erro
 	return ensureThumbFS(fsys, r, done)
 }
 
+// stopKey names the app's stop channel in its store: background jobs started from a request end with it.
+const stopKey = "mbStop"
+
+// appStop is the channel that closes when the app terminates (nil, never closing, before bindThumbs).
+func appStop(app core.App) <-chan struct{} {
+	ch, _ := app.Store().Get(stopKey).(chan struct{})
+	return ch
+}
+
+// jobsMu orders job starts with shutdown: no job starts once stop is closed, so thumbJobs.Add never
+// races the Wait at terminate.
+var jobsMu sync.Mutex
+
+// startJob runs f in the background under thumbJobs, unless stop is already closed.
+func startJob(stop <-chan struct{}, f func()) {
+	jobsMu.Lock()
+	defer jobsMu.Unlock()
+	select {
+	case <-stop:
+		return
+	default:
+	}
+	thumbJobs.Add(1)
+	go func() {
+		defer thumbJobs.Done()
+		f()
+	}()
+}
+
 // bindThumbs makes the thumbnail of a new or changed image in the background (a failure is only
 // logged: the upload has already succeeded) and runs the backfill once when the server starts.
 // At terminate it stops queued work and waits for the running decode, before the app closes its DB.
 func bindThumbs(app core.App) {
 	stop := make(chan struct{})
+	app.Store().Set(stopKey, stop)
 	var once sync.Once
-	run := func(f func()) {
-		thumbJobs.Add(1)
-		go func() {
-			defer thumbJobs.Done()
-			f()
-		}()
-	}
+	run := func(f func()) { startJob(stop, f) }
 	work := func(a core.App, r *core.Record, doPrune, doThumbAndFeat bool) {
 		if doPrune {
 			if err := pruneCrops(a, r); err != nil {
@@ -123,11 +147,14 @@ func bindThumbs(app core.App) {
 		run(func() {
 			BackfillThumbs(se.App, 2*time.Second, stop)
 			BackfillFeatures(se.App, 200*time.Millisecond, stop)
+			BackfillClean(se.App, 2*time.Second, stop)
 		})
 		return se.Next()
 	})
 	app.OnTerminate().BindFunc(func(e *core.TerminateEvent) error {
+		jobsMu.Lock()
 		once.Do(func() { close(stop) })
+		jobsMu.Unlock()
 		thumbJobs.Wait()
 		return e.Next()
 	})
