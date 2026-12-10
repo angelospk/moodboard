@@ -184,6 +184,29 @@ describe('handle', () => {
 		expect(calls[0].init?.cf?.image).toBeUndefined();
 	});
 
+	it('coalesces concurrent cold misses for the same image into one origin fetch', async () => {
+		let release;
+		const gate = new Promise((r) => (release = r));
+		const calls = [];
+		const fetch = async (input, init) => {
+			const u = String(input.url ?? input);
+			if (u.endsWith('/src')) return new Response(JSON.stringify({ key: '', thumb: '', ver: 'ver00001' }), { status: 200 });
+			calls.push({ url: u, init });
+			await gate;
+			return ok('image/webp');
+		};
+		const deps = { fetch, cache: fakeCache(), now: () => 1_000_000 };
+		const c = ctx();
+		const p1 = handle(get(FILE, { accept: 'image/webp' }), ENV, c, deps);
+		const p2 = handle(get(FILE, { accept: 'image/webp' }), ENV, c, deps);
+		release();
+		const [r1, r2] = await Promise.all([p1, p2]);
+		await c.done();
+		expect(await r1.text()).toBe('IMG');
+		expect(await r2.text()).toBe('IMG');
+		expect(calls).toHaveLength(1);
+	});
+
 	it('always asks the configured origin, never a host from the request', async () => {
 		const { calls, deps } = setup(ok());
 		await handle(get('https://moodboard-img.workers.dev/api/mb/public/proj1/files/ins1'), ENV, ctx(), deps);

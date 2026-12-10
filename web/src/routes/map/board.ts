@@ -318,44 +318,98 @@ export function fitView(
 export function rectCollide(skip: () => string | null, strength = 0.6) {
 	let nodes: CardNode[] = [];
 	const reach = ZONE_PAD * 2 + ZONE_GAP;
+	const crossX = ZONE_PAD * 2 + ZONE_GAP;
+	const crossY = ZONE_PAD + ZONE_PAD_TOP + ZONE_GAP;
+	const mixedX = ZONE_PAD + CARD_GAP;
+	const mixedY = ZONE_PAD_TOP + CARD_GAP;
+	// Reusable per-tick buffers (avoids GC pressure across 160-tick settle & 60fps drag).
+	let list: CardNode[] = [];
+	let pxArr = new Float64Array(0);
+	let pyArr = new Float64Array(0);
+	let leftArr = new Float64Array(0);
+	let order = new Int32Array(0);
 	const force = (alpha: number) => {
 		const freeK = alpha >= 0.03 ? 0 : 1 - alpha / 0.03;
 		const s = skip();
-		const list = nodes.filter((n) => n.id !== s);
-		const px = (n: CardNode) => (n.x ?? 0) + (n.vx ?? 0);
-		const py = (n: CardNode) => (n.y ?? 0) + (n.vy ?? 0);
-		list.sort((a, b) => px(a) - a.w / 2 - (px(b) - b.w / 2));
-		for (let i = 0; i < list.length; i++) {
-			const a = list[i];
-			const aRight = px(a) + a.w / 2 + reach;
-			for (let j = i + 1; j < list.length; j++) {
-				const b = list[j];
-				if (px(b) - b.w / 2 > aRight) break;
-				const aFixed = a.fx != null;
+		let n = 0;
+		let anyFixed = false;
+		for (let i = 0; i < nodes.length; i++) {
+			const nd = nodes[i];
+			if (nd.id === s) continue;
+			if (nd.fx != null) anyFixed = true;
+			list[n++] = nd;
+		}
+		list.length = n;
+		// While hot (freeK === 0), only fixed-vs-free pairs can collide; if none are fixed, skip tick.
+		if (n < 2 || (freeK === 0 && !anyFixed)) return;
+		if (pxArr.length < n) {
+			pxArr = new Float64Array(n);
+			pyArr = new Float64Array(n);
+			leftArr = new Float64Array(n);
+			order = new Int32Array(n);
+		}
+		for (let i = 0; i < n; i++) {
+			const nd = list[i];
+			const x = (nd.x ?? 0) + (nd.vx ?? 0);
+			pxArr[i] = x;
+			pyArr[i] = (nd.y ?? 0) + (nd.vy ?? 0);
+			leftArr[i] = x - nd.w * 0.5;
+			order[i] = i;
+		}
+		// Insertion sort when nearly sorted (typical on consecutive ticks) or quick sort on index array.
+		const idxView = order.subarray(0, n);
+		idxView.sort((ai, bi) => leftArr[ai] - leftArr[bi]);
+		for (let i = 0; i < n; i++) {
+			const ai = idxView[i];
+			const a = list[ai];
+			const ax = pxArr[ai];
+			const ay = pyArr[ai];
+			const ahw = a.w * 0.5;
+			const ahh = a.h * 0.5;
+			const aRight = ax + ahw + reach;
+			const aFixed = a.fx != null;
+			const aZone = a.zone;
+			for (let j = i + 1; j < n; j++) {
+				const bi = idxView[j];
+				if (leftArr[bi] > aRight) break;
+				const b = list[bi];
 				const bFixed = b.fx != null;
 				if (aFixed && bFixed) continue;
-				const gap = gapBetween(a, b);
-				let dx = px(b) - px(a);
-				let dy = py(b) - py(a);
-				const ox = (a.w + b.w) / 2 + gap.x - Math.abs(dx);
-				const oy = (a.h + b.h) / 2 + gap.y - Math.abs(dy);
-				if (ox <= 0 || oy <= 0) continue;
+				const k = aFixed || bFixed ? strength : strength * freeK;
+				if (k === 0) continue;
+				const bZone = b.zone;
+				let gx: number;
+				let gy: number;
+				if (aZone === bZone) {
+					gx = CARD_GAP;
+					gy = CARD_GAP;
+				} else if (aZone !== null && bZone !== null) {
+					gx = crossX;
+					gy = crossY;
+				} else {
+					gx = mixedX;
+					gy = mixedY;
+				}
+				let dx = pxArr[bi] - ax;
+				let dy = pyArr[bi] - ay;
+				const ox = ahw + b.w * 0.5 + gx - Math.abs(dx);
+				if (ox <= 0) continue;
+				const oy = ahh + b.h * 0.5 + gy - Math.abs(dy);
+				if (oy <= 0) continue;
 				if (dx === 0 && dy === 0) {
 					dx = (i % 2 ? 1 : -1) * 0.5;
 					dy = 0.5;
 				}
-				const k = aFixed || bFixed ? strength : strength * freeK;
-				if (k === 0) continue;
 				const wa = aFixed ? 0 : bFixed ? 1 : 0.5;
 				const wb = 1 - wa;
 				if (ox < oy) {
-					const p = ox * k * Math.sign(dx || 1);
-					a.vx = (a.vx ?? 0) - p * wa;
-					b.vx = (b.vx ?? 0) + p * wb;
+					const p = ox * k * (dx < 0 ? -1 : 1);
+					if (wa) a.vx = (a.vx ?? 0) - p * wa;
+					if (wb) b.vx = (b.vx ?? 0) + p * wb;
 				} else {
-					const p = oy * k * Math.sign(dy || 1);
-					a.vy = (a.vy ?? 0) - p * wa;
-					b.vy = (b.vy ?? 0) + p * wb;
+					const p = oy * k * (dy < 0 ? -1 : 1);
+					if (wa) a.vy = (a.vy ?? 0) - p * wa;
+					if (wb) b.vy = (b.vy ?? 0) + p * wb;
 				}
 			}
 		}
@@ -430,11 +484,17 @@ export function separateFrom(box: Rect, others: Rect[], gap = ZONE_GAP): { dx: n
 	return { dx, dy };
 }
 
-/** Lowercase text of everything a search can match on one inspiration. */
+const searchTextCache = new WeakMap<Inspiration, string>();
+/** Lowercase text of everything a search can match on one inspiration (memoized per immutable row). */
 export function searchText(i: Inspiration): string {
-	return [i.note, i.source_title ?? '', ...(i.tags ?? []), ...(i.regions ?? []).map((r) => r.note)]
-		.join(' ')
-		.toLowerCase();
+	let cached = searchTextCache.get(i);
+	if (cached === undefined) {
+		cached = [i.note, i.source_title ?? '', ...(i.tags ?? []), ...(i.regions ?? []).map((r) => r.note)]
+			.join(' ')
+			.toLowerCase();
+		searchTextCache.set(i, cached);
+	}
+	return cached;
 }
 
 /** True when the key event comes from a place where the user types. */

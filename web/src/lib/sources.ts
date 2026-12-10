@@ -41,7 +41,8 @@ export function fold(s: string): string {
 /** One key per page: no `www.`, no `#…`, no trailing slash. */
 export function pageKey(url: string): string {
 	const u = new URL(url);
-	return hostOf(url) + u.pathname.replace(/\/$/, '') + u.search;
+	const host = u.protocol === 'http:' || u.protocol === 'https:' ? u.hostname.toLowerCase().replace(/^www\./, '') || 'null' : 'null';
+	return host + u.pathname.replace(/\/$/, '') + u.search;
 }
 
 /** Every image saved from the page `url` (same page key), whatever filters are on. */
@@ -58,7 +59,11 @@ export function groupSources(items: Inspiration[], sort: SourceSort = 'count'): 
 	for (const i of items) {
 		const host = hostOf(i.source_url);
 		if (!host) unsourced.push(i);
-		else sites.set(host, [...(sites.get(host) ?? []), i]);
+		else {
+			const list = sites.get(host);
+			if (list) list.push(i);
+			else sites.set(host, [i]);
+		}
 	}
 	const sources: Source[] = [...sites].map(([host, rows]) => {
 		const pages = new Map<string, SourcePage>();
@@ -66,10 +71,13 @@ export function groupSources(items: Inspiration[], sort: SourceSort = 'count'): 
 		let last = '';
 		for (const i of rows) {
 			const key = pageKey(i.source_url!);
-			const p = pages.get(key) ?? { url: i.source_url!, title: null, items: [] };
+			let p = pages.get(key);
+			if (!p) {
+				p = { url: i.source_url!, title: null, items: [] };
+				pages.set(key, p);
+			}
 			p.title ??= i.source_title;
 			p.items.push(i);
-			pages.set(key, p);
 			projects.set(i.project_id, (projects.get(i.project_id) ?? 0) + 1);
 			if (i.created_at > last) last = i.created_at;
 		}
@@ -96,13 +104,22 @@ export interface SourceFilter {
 	tag?: string | null;
 }
 
+const foldedCache = new WeakMap<Inspiration, string>();
+function foldedText(i: Inspiration): string {
+	let s = foldedCache.get(i);
+	if (s === undefined) {
+		s = fold([i.source_url ?? '', i.source_title ?? '', i.note, ...i.tags, ...i.regions.map((r) => r.note ?? '')].join(' '));
+		foldedCache.set(i, s);
+	}
+	return s;
+}
+
 export function filterItems(items: Inspiration[], f: SourceFilter): Inspiration[] {
 	const q = fold(f.query?.trim() ?? '');
 	return items.filter((i) => {
 		if (f.project !== undefined && i.project_id !== f.project) return false;
 		if (f.tag && !i.tags.includes(f.tag)) return false;
 		if (!q) return true;
-		const text = [i.source_url ?? '', i.source_title ?? '', i.note, ...i.tags, ...i.regions.map((r) => r.note ?? '')].join(' ');
-		return fold(text).includes(q);
+		return foldedText(i).includes(q);
 	});
 }

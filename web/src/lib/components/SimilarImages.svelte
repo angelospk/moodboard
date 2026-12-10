@@ -2,7 +2,7 @@
 	import { t } from '#lib/i18n.js';
 	import type PocketBase from 'pocketbase';
 	import { imageUrls, listInspirationsByIds, thumbUrl } from '#lib/inspirations.js';
-	import { similarTo } from '#lib/semantic.js';
+	import { clearSemanticCache, similarTo } from '#lib/semantic.js';
 	import type { Inspiration } from '#lib/types.js';
 	import { smart } from '#lib/smart.svelte.js';
 	import CropImg from '#lib/components/CropImg.svelte';
@@ -20,8 +20,12 @@
 		selected?: string[];
 		/** True while the user is ticking results (bind). */
 		selecting?: boolean;
+		/** Already-loaded inspirations by id (e.g. on the map) so results render without an extra fetch. */
+		known?: ReadonlyMap<string, Inspiration>;
+		/** Resolves an image URL from a known inspiration without calling imageUrls(). */
+		urlOf?: (i: Inspiration) => string | null;
 	}
-	let { pb, id, onpick, selectable = false, selected = $bindable([]), selecting = $bindable(false) }: Props = $props();
+	let { pb, id, onpick, selectable = false, selected = $bindable([]), selecting = $bindable(false), known, urlOf }: Props = $props();
 	const enabled = $derived(smart.embed);
 
 	/** At most this many: the server already keeps only images that stand out from the rest. */
@@ -33,6 +37,7 @@
 
 	/** Reload the list (after the caller changed some of the images). */
 	export function refresh() {
+		clearSemanticCache();
 		again++;
 	}
 
@@ -64,12 +69,36 @@
 				// Nothing alike (or no vector yet): no section at all, unless other projects have some.
 				let other = false;
 				if (r.ready && !r.results.length && s === 'project') {
-					const all = await similarTo(pb, imageId, 'all', 1);
-					if (mine !== latest) return;
-					other = all.results.length > 0;
+					if (r.has_other !== undefined) {
+						other = r.has_other;
+					} else {
+						const all = await similarTo(pb, imageId, 'all', 1);
+						if (mine !== latest) return;
+						other = all.results.length > 0;
+					}
 				}
-				const rows = r.results.length ? await listInspirationsByIds(pb, r.results.map((h) => h.id)) : [];
-				const u = await imageUrls(pb, rows);
+				const hitIds = r.results.map((h) => h.id);
+				let rows: Inspiration[] = [];
+				let u: Record<string, string> = {};
+				if (hitIds.length) {
+					const missing = known ? hitIds.filter((hid) => !known.has(hid)) : hitIds;
+					const fetched = missing.length ? await listInspirationsByIds(pb, missing) : [];
+					if (mine !== latest) return;
+					const fetchedMap = new Map(fetched.map((row) => [row.id, row]));
+					rows = hitIds.flatMap((hid) => {
+						const row = known?.get(hid) ?? fetchedMap.get(hid);
+						return row ? [row] : [];
+					});
+					const needUrls: Inspiration[] = [];
+					for (const row of rows) {
+						const local = urlOf?.(row);
+						if (local && row.image_path) u[row.image_path] = local;
+						else needUrls.push(row);
+					}
+					if (needUrls.length) {
+						u = { ...u, ...(await imageUrls(pb, needUrls)) };
+					}
+				}
 				if (mine !== latest) return;
 				[items, urls, elsewhere] = [rows, u, other];
 				// A tick made on the old tiles must not reach the new list.

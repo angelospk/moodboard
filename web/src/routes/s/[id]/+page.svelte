@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import { t } from '#lib/i18n.js';
 	// Read-only view of a public board: the owner's layout, images and what the owner chose to show.
 	// Nothing here writes: the board gets canSave=false and no-op callbacks, and the server has no write route.
@@ -37,6 +38,26 @@
 	/** Only http(s) sources become links (a javascript: URL would run here). */
 	const sourceHost = $derived(hostOf(selected?.source_url));
 	const noop = () => {};
+
+	// Pre-warm a card's viewer copy the moment the visitor starts pressing it (150-250ms head start before pointerup).
+	let warmImg: HTMLImageElement | null = null;
+	function warmCard(id: string) {
+		const url = publicImageUrl(data.id, id);
+		if (warmImg?.src === url) return;
+		const im = new Image();
+		im.decoding = 'async';
+		im.fetchPriority = 'high';
+		im.src = url;
+		warmImg = im;
+	}
+	onMount(() => () => {
+		const w = globalThis as { __mbThumbs?: unknown };
+		if (w.__mbThumbs) delete w.__mbThumbs;
+		if (warmImg) {
+			warmImg.src = '';
+			warmImg = null;
+		}
+	});
 
 	// A click on a card opens it full screen (a visitor cannot edit, so there is no panel).
 	// The arrows step only through the opened card's zone tag, until the visitor picks another chip.
@@ -118,6 +139,7 @@
 				canSave={false}
 				rightInset={0}
 				onselect={(id) => ((selectedId = id), openView(id))}
+				oncardintent={warmCard}
 				onbackground={() => (selectedId = null)}
 				oncontext={noop}
 				onfiles={noop}

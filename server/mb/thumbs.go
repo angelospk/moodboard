@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/pocketbase/pocketbase/core"
+	"github.com/pocketbase/pocketbase/tools/filesystem"
 )
 
 // Thumbnails. Decoding a large PNG takes a lot of memory, and the VPS has 1 GB. So every 480x0
@@ -25,19 +26,12 @@ func thumbKeyOf(r *core.Record) string {
 	return r.BaseFilesPath() + "/thumbs_" + name + "/" + shareThumb + "_" + name
 }
 
-// ensureThumb makes the record's 480x0 thumbnail if it is missing, inside the shared slot.
-// done is closed (e.g. a request context) to stop waiting for the slot. It reports whether a
-// thumbnail was made.
-func ensureThumb(app core.App, r *core.Record, done <-chan struct{}) (bool, error) {
+// ensureThumbFS makes the record's 480x0 thumbnail using an already-opened filesystem.
+func ensureThumbFS(fsys *filesystem.System, r *core.Record, done <-chan struct{}) (bool, error) {
 	name := r.GetString("image")
 	if name == "" {
 		return false, nil
 	}
-	fsys, err := app.NewFilesystem()
-	if err != nil {
-		return false, err
-	}
-	defer fsys.Close()
 	thumb := thumbKeyOf(r)
 	if ok, _ := fsys.Exists(thumb); ok {
 		return false, nil
@@ -58,6 +52,21 @@ func ensureThumb(app core.App, r *core.Record, done <-chan struct{}) (bool, erro
 	return true, nil
 }
 
+// ensureThumb makes the record's 480x0 thumbnail if it is missing, inside the shared slot.
+// done is closed (e.g. a request context) to stop waiting for the slot. It reports whether a
+// thumbnail was made.
+func ensureThumb(app core.App, r *core.Record, done <-chan struct{}) (bool, error) {
+	if r.GetString("image") == "" {
+		return false, nil
+	}
+	fsys, err := app.NewFilesystem()
+	if err != nil {
+		return false, err
+	}
+	defer fsys.Close()
+	return ensureThumbFS(fsys, r, done)
+}
+
 // bindThumbs makes the thumbnail of a new or changed image in the background (a failure is only
 // logged: the upload has already succeeded) and runs the backfill once when the server starts.
 // At terminate it stops queued work and waits for the running decode, before the app closes its DB.
@@ -71,23 +80,45 @@ func bindThumbs(app core.App) {
 			f()
 		}()
 	}
-	after := func(e *core.RecordEvent) error {
-		a, r := e.App, e.Record.Fresh()
-		run(func() {
+	work := func(a core.App, r *core.Record, doPrune, doThumbAndFeat bool) {
+		if doPrune {
 			if err := pruneCrops(a, r); err != nil {
 				a.Logger().Warn("removing old crops failed", "record", r.Id, "error", err)
 			}
-			if _, err := ensureThumb(a, r, stop); err != nil {
-				a.Logger().Warn("thumbnail after upload failed", "record", r.Id, "error", err)
-			}
-			if _, err := ensureFeatures(a, r, stop); err != nil {
-				a.Logger().Warn("features after upload failed", "record", r.Id, "error", err)
-			}
-		})
-		return e.Next()
+		}
+		if !doThumbAndFeat {
+			return
+		}
+		fsys, err := a.NewFilesystem()
+		if err != nil {
+			a.Logger().Warn("thumbnail after upload failed", "record", r.Id, "error", err)
+			return
+		}
+		defer fsys.Close()
+		if _, err := ensureThumbFS(fsys, r, stop); err != nil {
+			a.Logger().Warn("thumbnail after upload failed", "record", r.Id, "error", err)
+		}
+		if _, err := ensureFeaturesFS(a, fsys, r, stop); err != nil {
+			a.Logger().Warn("features after upload failed", "record", r.Id, "error", err)
+		}
 	}
-	app.OnRecordAfterCreateSuccess("inspirations").BindFunc(after)
-	app.OnRecordAfterUpdateSuccess("inspirations").BindFunc(after)
+	app.OnRecordAfterCreateSuccess("inspirations").BindFunc(func(e *core.RecordEvent) error {
+		a, r := e.App, e.Record.Fresh()
+		run(func() { work(a, r, false, true) })
+		return e.Next()
+	})
+	app.OnRecordAfterUpdateSuccess("inspirations").BindFunc(func(e *core.RecordEvent) error {
+		orig := e.Record.Original()
+		imgChanged := e.Record.GetString("image") != orig.GetString("image")
+		cropChanged := e.Record.GetString("crop") != orig.GetString("crop")
+		// Note/tag/level/region autosaves leave both image and crop untouched: skip all R2/DB work.
+		if !imgChanged && !cropChanged {
+			return e.Next()
+		}
+		a, r := e.App, e.Record.Fresh()
+		run(func() { work(a, r, imgChanged || cropChanged, imgChanged) })
+		return e.Next()
+	})
 	app.OnServe().BindFunc(func(se *core.ServeEvent) error {
 		run(func() {
 			BackfillThumbs(se.App, 2*time.Second, stop)
@@ -141,6 +172,12 @@ func BackfillThumbs(app core.App, pause time.Duration, stop <-chan struct{}) int
 		app.Logger().Warn("thumbnail backfill: list failed", "error", err)
 		return 0
 	}
+	fsys, err := app.NewFilesystem()
+	if err != nil {
+		app.Logger().Warn("thumbnail backfill: filesystem failed", "error", err)
+		return 0
+	}
+	defer fsys.Close()
 	made := 0
 	for _, r := range recs {
 		select {
@@ -148,7 +185,7 @@ func BackfillThumbs(app core.App, pause time.Duration, stop <-chan struct{}) int
 			return made
 		default:
 		}
-		ok, err := ensureThumb(app, r, stop)
+		ok, err := ensureThumbFS(fsys, r, stop)
 		if err != nil {
 			app.Logger().Warn("thumbnail backfill failed", "record", r.Id, "error", err)
 		}

@@ -23,20 +23,19 @@ export async function shrinkIfHuge(
 	if (typeof OffscreenCanvas !== 'function' || typeof createImageBitmap !== 'function') {
 		return { dataUrl, mime };
 	}
+	let bitmap: ImageBitmap | null = null;
 	try {
 		const blob = await (await fetch(dataUrl)).blob();
-		const bitmap = await createImageBitmap(blob);
-		try {
-			const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
-			const context = canvas.getContext('2d');
-			if (!context) return { dataUrl, mime };
-			context.drawImage(bitmap, 0, 0);
-			const jpeg = await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.85 });
-			return { dataUrl: await blobToDataUrl(jpeg), mime: 'image/jpeg' };
-		} finally {
-			bitmap.close();
-		}
+		bitmap = await createImageBitmap(blob, { imageOrientation: 'from-image' });
+		const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+		const context = canvas.getContext('2d');
+		if (!context) return { dataUrl, mime };
+		context.drawImage(bitmap, 0, 0);
+		const jpeg = await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.85 });
+		return { dataUrl: await blobToDataUrl(jpeg), mime: 'image/jpeg' };
 	} catch {
 		return { dataUrl, mime };
+	} finally {
+		bitmap?.close();
 	}
 }

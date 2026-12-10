@@ -147,6 +147,7 @@ func computeConcepts(app core.App, user *core.Record, project string, k int, ai 
 	var vecs [][]float32
 	pin := map[string]string{}
 	dim := emb.cfg.Dim
+	ix.mu.RLock()
 	for _, r := range rows {
 		if project != "" && r.Project != project {
 			continue
@@ -154,7 +155,11 @@ func computeConcepts(app core.App, user *core.Record, project string, k int, ai 
 		var v []float32
 		basis := ""
 		if i, found := ix.byID[r.Id]; found {
-			v, basis = ix.entries[i].vec, ix.entries[i].basis
+			raw := ix.vecAtLocked(i)
+			if len(raw) == dim {
+				v = append([]float32(nil), raw...)
+			}
+			basis = ix.entries[i].basis
 		}
 		if len(v) == 0 || len(v) != dim {
 			a.Unplaced = append(a.Unplaced, r.Id)
@@ -169,6 +174,7 @@ func computeConcepts(app core.App, user *core.Record, project string, k int, ai 
 			pin[r.Id] = r.GroupWith
 		}
 	}
+	ix.mu.RUnlock()
 	n := len(ids)
 	if n < conceptMinImages {
 		return a, nil
@@ -417,7 +423,7 @@ func seedPlusPlus(z [][]float64, k int, rng *rand.Rand) [][]float64 {
 		}
 		if pick < 0 { // all the same, or rounding: the first image not chosen yet
 			for i := range z {
-				if !contains(chosen, i) {
+				if !slices.Contains(chosen, i) {
 					pick = i
 					break
 				}

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/pocketbase/pocketbase/core"
@@ -45,15 +46,19 @@ func PickDiverse(vecs [][]float32, k int) []int {
 		return []int{}
 	}
 	k = min(k, len(vecs))
-	chosen := []int{0}
+	chosen := make([]int, 1, k)
+	chosen[0] = 0
+	picked := make([]bool, len(vecs))
+	picked[0] = true
 	minD := make([]float64, len(vecs)) // distance to the nearest chosen vector
 	update := func(from int) {
+		vf := vecs[from]
 		for i, v := range vecs {
-			var dot float32
-			for j, x := range vecs[from] {
-				dot += x * v[j]
+			if picked[i] {
+				continue
 			}
-			if d := 1 - float64(dot); len(chosen) == 1 || d < minD[i] {
+			d := 1 - float64(dotProduct(vf, v))
+			if len(chosen) == 1 || d < minD[i] {
 				minD[i] = d
 			}
 		}
@@ -62,23 +67,18 @@ func PickDiverse(vecs [][]float32, k int) []int {
 	for len(chosen) < k {
 		best, bestD := -1, -1.0
 		for i := range vecs {
-			if minD[i] > bestD && !contains(chosen, i) {
+			if !picked[i] && minD[i] > bestD {
 				best, bestD = i, minD[i]
 			}
 		}
+		if best < 0 {
+			break
+		}
 		chosen = append(chosen, best)
+		picked[best] = true
 		update(best)
 	}
 	return chosen
-}
-
-func contains(xs []int, x int) bool {
-	for _, y := range xs {
-		if y == x {
-			return true
-		}
-	}
-	return false
 }
 
 // pickSample chooses the images to show the model: the most different ones when the project's
@@ -88,19 +88,32 @@ func pickSample(app core.App, uid string, recs []*core.Record, k int) []*core.Re
 		return recs
 	}
 	if ix, err := userIdx(app, uid); err == nil {
+		ix.mu.RLock()
 		vecs := make([][]float32, len(recs))
-		ok := true
-		for i, r := range recs {
-			j, found := ix.byID[r.Id]
-			if !found || ix.entries[j].vec == nil || (i > 0 && len(ix.entries[j].vec) != len(vecs[0])) {
-				ok = false
-				break
-			}
-			vecs[i] = ix.entries[j].vec
-		}
+		ok := ix.dim > 0
 		if ok {
-			out := make([]*core.Record, 0, k)
-			for _, i := range PickDiverse(vecs, k) {
+			for i, r := range recs {
+				j, found := ix.byID[r.Id]
+				if !found {
+					ok = false
+					break
+				}
+				v := ix.vecAtLocked(j)
+				if len(v) != ix.dim {
+					ok = false
+					break
+				}
+				vecs[i] = v
+			}
+		}
+		var idxs []int
+		if ok {
+			idxs = PickDiverse(vecs, k)
+		}
+		ix.mu.RUnlock()
+		if ok {
+			out := make([]*core.Record, 0, len(idxs))
+			for _, i := range idxs {
 				out = append(out, recs[i])
 			}
 			return out
@@ -134,14 +147,38 @@ func handleSummaryDraft(e *core.RequestEvent) error {
 		return e.BadRequestError(tr(e.Request, "Το project δεν έχει εικόνες.", "The project has no images."), nil)
 	}
 
-	parts := []any{map[string]any{"text": summaryPrompt(e, p, recs)}}
+	sample := pickSample(e.App, uid, recs, summaryImages)
+	loaded := make([]aiImage, len(sample))
+	okImg := make([]bool, len(sample))
+	sem := make(chan struct{}, 4)
+	var wg sync.WaitGroup
+	done := e.Request.Context().Done()
+	for i, r := range sample {
+		wg.Add(1)
+		go func(idx int, rec *core.Record) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-done:
+				return
+			}
+			if img, err := thumbImage(e.App, rec, done); err == nil {
+				loaded[idx] = img
+				okImg[idx] = true
+			}
+		}(i, r)
+	}
+	wg.Wait()
+
+	parts := make([]any, 1, 1+len(sample))
+	parts[0] = map[string]any{"text": summaryPrompt(e, p, recs)}
 	imgs := 0
-	for _, r := range pickSample(e.App, uid, recs, summaryImages) {
-		img, err := thumbImage(e.App, r, e.Request.Context().Done())
-		if err != nil {
+	for i := range sample {
+		if !okImg[i] {
 			continue // a type the model does not read, or a broken file: use the others
 		}
-		parts = append(parts, map[string]any{"inline_data": map[string]any{"mime_type": img.mime, "data": img.b64}})
+		parts = append(parts, map[string]any{"inline_data": map[string]any{"mime_type": loaded[i].mime, "data": loaded[i].b64}})
 		imgs++
 	}
 	if imgs == 0 {

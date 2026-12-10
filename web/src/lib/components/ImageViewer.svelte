@@ -138,6 +138,10 @@
 	$effect(() => {
 		if (zoomed || loupe) wantHi = true;
 	});
+	/** Proactively start loading the HD copy when the user reaches for zoom or loupe. */
+	function warmHi() {
+		if (hiSrc && hiSrc !== src && !hiFailed) wantHi = true;
+	}
 	// The large copy arrived and shows fewer pixels than the zoom asks for: step back to 100% of them.
 	$effect(() => {
 		if (capK < view.k && !pastCap && stage) {
@@ -556,9 +560,9 @@
 					<!-- The whole image; with a crop it is larger than the stage, which shows only the kept part. -->
 					<div class="layer" bind:this={layer} bind:offsetWidth={layerW} style={placementStyle(viewCrop)}>
 						{#if !ready && placeholder && placeholder !== src}
-							<img class="ph" src={placeholder} alt="" aria-hidden="true" draggable="false" {@attach measure} />
+							<img class="ph" src={placeholder} alt="" aria-hidden="true" draggable="false" decoding="async" {@attach measure} />
 						{/if}
-						<img class="main" {src} {alt} draggable="false" class:ready onload={(e) => {
+						<img class="main" {src} {alt} draggable="false" decoding="async" fetchpriority="high" class:ready onload={(e) => {
 							mainNatural = (e.currentTarget as HTMLImageElement).naturalWidth;
 							loadedSrc = src ?? '';
 							failedSrc = '';
@@ -571,6 +575,8 @@
 								alt=""
 								aria-hidden="true"
 								draggable="false"
+								decoding="async"
+								fetchpriority="high"
 								onload={(e) => {
 									hiNatural = (e.currentTarget as HTMLImageElement).naturalWidth;
 									hiLoaded = hiSrc ?? '';
@@ -677,10 +683,10 @@
 				<button type="button" class="level" title={view.k >= capK - 0.01 && capK < MAX_ZOOM ? t('viewer.atPixels') : `${t('viewer.zoomReset')} (0)`} disabled={!zoomed} onclick={resetZoom} aria-live="polite">
 					{Math.round(view.k * 100)}%{#if zoomed && wantHi && hiSrc !== src && !hiReady && !hiFailed}<span class="dot" title={t('viewer.hiLoading')}></span>{/if}
 				</button>
-				<button type="button" class="tool icon" aria-label={t('viewer.zoomIn')} title={`${t('viewer.zoomIn')} (+)`} disabled={view.k >= capK - 0.01} onclick={() => zoomStep(1.5)}>
+				<button type="button" class="tool icon" aria-label={t('viewer.zoomIn')} title={`${t('viewer.zoomIn')} (+)`} disabled={view.k >= capK - 0.01} onpointerenter={warmHi} onfocus={warmHi} onclick={() => zoomStep(1.5)}>
 					<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8h9M8 3.5v9" /></svg>
 				</button>
-				<button type="button" class="tool loupebtn" class:on={loupeOn} aria-pressed={loupeOn} title={t('viewer.loupeTitle')} onclick={() => (loupeOn = !loupeOn)}>
+				<button type="button" class="tool loupebtn" class:on={loupeOn} aria-pressed={loupeOn} title={t('viewer.loupeTitle')} onpointerenter={warmHi} onfocus={warmHi} onclick={() => (loupeOn = !loupeOn)}>
 					<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5" /><path d="M10.3 10.3l3.2 3.2" /></svg>
 					{t('viewer.loupe')}
 				</button>
@@ -973,15 +979,11 @@
 	@keyframes pulse {
 		to { opacity: 0.25; }
 	}
-	/* The blurred thumbnail under a slow image: it appears only after 150 ms, so a cached image never flashes it. */
+	/* The cached 480px thumbnail shows immediately at 0ms while the sharp viewer copy loads on top. */
 	.ph {
-		filter: blur(8px);
-		opacity: 0;
+		filter: blur(2px);
+		opacity: 1;
 		pointer-events: none;
-		animation: ph-in 160ms ease-out 150ms forwards;
-	}
-	@keyframes ph-in {
-		to { opacity: 0.85; }
 	}
 	.stage.editing {
 		cursor: crosshair;

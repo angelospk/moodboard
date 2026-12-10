@@ -41,6 +41,10 @@
 		onexpand?: () => void;
 		/** Open another image in this panel (a similar image was pressed). */
 		onpick?: (id: string) => void;
+		/** Already-loaded inspirations by id so SimilarImages skips extra fetches. */
+		known?: ReadonlyMap<string, Inspiration>;
+		/** Resolves an image URL from a known inspiration. */
+		urlOf?: (i: Inspiration) => string | null;
 	}
 	let {
 		pb,
@@ -58,7 +62,9 @@
 		onprev,
 		onnext,
 		onexpand,
-		onpick
+		onpick,
+		known,
+		urlOf
 	}: Props = $props();
 
 	// Local editable copies. A change of `item` with the same id only refreshes fields the user has
@@ -363,7 +369,7 @@
 			}}
 		/>
 
-		<SimilarImages {pb} id={item.id} {onpick} />
+		<SimilarImages {pb} id={item.id} {onpick} {known} {urlOf} />
 
 		<SourceProjectField
 			value={sourceProject}

@@ -27,9 +27,9 @@ type AIConfig struct {
 
 // Labeler suggests a level and tags for every new image of a user who switched AI on
 // (users.ai_enabled). It writes only the `suggestion` field; the user accepts or dismisses it in
-// the web app. Work runs in one background goroutine, one image at a time, so a burst of uploads
-// cannot exhaust the small VPS or the shared Gemini quota. A failure drops the suggestion and never
-// affects saving. The queue lives in memory: images pending at a restart are not labeled.
+// the web app. Work runs in a small background worker pool, so a burst of uploads stays gentle on
+// the small VPS and the shared Gemini quota. A failure drops the suggestion and never affects
+// saving. The queue lives in memory: images pending at a restart are not labeled.
 type Labeler struct {
 	app    core.App
 	cfg    AIConfig
@@ -44,8 +44,10 @@ type Labeler struct {
 }
 
 const (
-	suggestMaxBytes = 4 << 20 // clients send a ~1024px JPEG; anything bigger just gets no prefill
-	suggestSlots    = 3
+	suggestMaxBytes  = 4 << 20   // clients send a ~768px JPEG; anything bigger just gets no prefill
+	suggestSlots     = 3
+	labelWorkers     = 2
+	aiThumbThreshold = 256 << 10 // originals over 256 KB send their 480 px thumbnail instead of up to 10 MB
 )
 
 const aiMaxTags = 5
@@ -66,15 +68,17 @@ func EnableAI(app core.App, cfg AIConfig) *Labeler {
 		cfg.RetryDelay = 5 * time.Second
 	}
 	l := &Labeler{
-		app: app, cfg: cfg, client: &http.Client{Timeout: 60 * time.Second},
+		app: app, cfg: cfg, client: newAIHTTPClient(60 * time.Second),
 		queue: make(chan string, 64), used: map[string]int{}, slots: make(chan struct{}, suggestSlots),
 	}
-	go func() {
-		for id := range l.queue {
-			l.process(id)
-			l.wg.Done()
-		}
-	}()
+	for i := 0; i < labelWorkers; i++ {
+		go func() {
+			for id := range l.queue {
+				l.process(id)
+				l.wg.Done()
+			}
+		}()
+	}
 	labelers.Store(app, l)
 	app.OnRecordAfterCreateSuccess("inspirations").BindFunc(func(e *core.RecordEvent) error {
 		// Opt-in is checked now, not only when the worker runs: an image saved while AI was off must
@@ -189,9 +193,15 @@ func (l *Labeler) suggest(uid string, img aiImage) (string, []string, error) {
 		return "", nil, err
 	}
 	level := ""
-	if ans.Level != "" {
-		if lv, err := resolveLevel(l.app, uid, ans.Level); err == nil {
-			level = lv.Id
+	if ref := strings.TrimSpace(ans.Level); ref != "" {
+		// Resolve directly against the levels already loaded above (no extra DB queries).
+		for _, lv := range levels {
+			id := lv["id"].(string)
+			name := lv["name"].(string)
+			if id == ref || strings.EqualFold(name, ref) {
+				level = id
+				break
+			}
 		}
 	}
 	tags := CleanTags(ans.Tags)
@@ -206,6 +216,8 @@ func (l *Labeler) suggest(uid string, img aiImage) (string, []string, error) {
 
 type aiImage struct{ mime, b64 string }
 
+// readImage prepares a stored inspiration image for Gemini vision. Small files (<= 256 KB) are read
+// directly; larger originals use their 480 px thumbnail so megabytes of pixels never cross the uplink.
 func (l *Labeler) readImage(r *core.Record) (aiImage, error) {
 	fsys, err := l.app.NewFilesystem()
 	if err != nil {
@@ -215,6 +227,24 @@ func (l *Labeler) readImage(r *core.Record) (aiImage, error) {
 	rd, err := fsys.GetReader(r.BaseFilesPath() + "/" + r.GetString("image"))
 	if err != nil {
 		return aiImage{}, err
+	}
+	if rd.Size() > aiThumbThreshold {
+		rd.Close()
+		if _, err := ensureThumbFS(fsys, r, nil); err == nil {
+			if trd, err := fsys.GetReader(thumbKeyOf(r)); err == nil {
+				tb, rerr := io.ReadAll(io.LimitReader(trd, suggestMaxBytes+1))
+				trd.Close()
+				if rerr == nil && len(tb) <= suggestMaxBytes {
+					if img, ierr := newAIImage(tb); ierr == nil {
+						return img, nil
+					}
+				}
+			}
+		}
+		rd, err = fsys.GetReader(r.BaseFilesPath() + "/" + r.GetString("image"))
+		if err != nil {
+			return aiImage{}, err
+		}
 	}
 	defer rd.Close()
 	b, err := io.ReadAll(io.LimitReader(rd, maxImageBytes+1))

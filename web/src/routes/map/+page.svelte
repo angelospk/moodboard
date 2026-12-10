@@ -84,6 +84,8 @@
 		const known = new Set(data.inspirations.map((i) => i.id));
 		return [...[...pendingRows.values()].filter((r) => !known.has(r.id)), ...data.inspirations];
 	});
+	const itemsById = $derived(new Map(items.map((i) => [i.id, i])));
+	const sourceProjects = $derived(sourceProjectNames(items));
 	/** Blob URLs of images added in this session, by inspiration id. */
 	let localUrls = $state.raw<Record<string, string>>({});
 	/** Image URLs of rows that arrived live (added on another device), by image path. */
@@ -1301,7 +1303,9 @@
 					imageUrl={urlOf(selected)}
 					projects={data.projects}
 					suggestions={data.tags}
-					sourceProjects={sourceProjectNames(items)}
+					{sourceProjects}
+					known={itemsById}
+					{urlOf}
 					{focusNote}
 					onsaved={onPanelSaved}
 					oncopied={onCopied}

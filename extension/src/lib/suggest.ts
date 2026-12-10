@@ -1,25 +1,25 @@
 import { pb } from './pb';
 
-const MAX_SIDE = 1024;
+/** 768px fits a single Gemini vision tile (258 tokens instead of 2–4 tiles) and halves upload size. */
+const MAX_SIDE = 768;
 
-/** Shrink to ~1024px (JPEG) so the model call is fast; the original blob when the canvas API is missing. */
+/** Shrink to ~768px (JPEG) so the model call is fast; the original blob when the canvas API is missing. */
 async function smallBlob(dataUrl: string): Promise<Blob> {
 	const original = await (await fetch(dataUrl)).blob();
 	if (typeof OffscreenCanvas !== 'function' || typeof createImageBitmap !== 'function') return original;
+	let bitmap: ImageBitmap | null = null;
 	try {
-		const bitmap = await createImageBitmap(original);
-		try {
-			const scale = Math.min(1, MAX_SIDE / Math.max(bitmap.width, bitmap.height));
-			const canvas = new OffscreenCanvas(Math.round(bitmap.width * scale), Math.round(bitmap.height * scale));
-			const context = canvas.getContext('2d');
-			if (!context) return original;
-			context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-			return await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.8 });
-		} finally {
-			bitmap.close();
-		}
+		bitmap = await createImageBitmap(original, { imageOrientation: 'from-image' });
+		const scale = Math.min(1, MAX_SIDE / Math.max(bitmap.width, bitmap.height));
+		const canvas = new OffscreenCanvas(Math.max(1, Math.round(bitmap.width * scale)), Math.max(1, Math.round(bitmap.height * scale)));
+		const context = canvas.getContext('2d');
+		if (!context) return original;
+		context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+		return await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.75 });
 	} catch {
 		return original;
+	} finally {
+		bitmap?.close();
 	}
 }
 

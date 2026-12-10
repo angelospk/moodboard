@@ -505,3 +505,28 @@ func TestEmbedStatus(t *testing.T) {
 		t.Fatalf("no consent: %s", out)
 	}
 }
+
+func TestSearchQueryCacheAndSimilarHasOther(t *testing.T) {
+	s := newSem(t, mb.EmbedConfig{})
+	before := s.f.count()
+	s.e.hits(s.aTok, "/api/mb/search?q=red+sofa", 200)
+	s.e.hits(s.aTok, "/api/mb/search?q=RED+SOFA&project="+s.p1, 200)
+	if got := s.f.count() - before; got != 1 {
+		t.Fatalf("repeated query should hit cache (1 API call), got %d", got)
+	}
+
+	// green is the only image in P2, so project-scoped similar has 0 results but has_other=true.
+	code, out := s.e.get(s.aTok, "/api/mb/inspirations/"+s.green+"/similar")
+	if code != 200 {
+		t.Fatalf("similar: %d %s", code, out)
+	}
+	var sim struct {
+		Ready    bool  `json:"ready"`
+		Results  []hit `json:"results"`
+		HasOther bool  `json:"has_other"`
+	}
+	_ = json.Unmarshal([]byte(out), &sim)
+	if !sim.Ready || len(sim.Results) != 0 || !sim.HasOther {
+		t.Fatalf("want ready=true, empty results, has_other=true, got %s", out)
+	}
+}

@@ -194,11 +194,12 @@
 
 	const gridCards = $derived(cards.filter((c) => c.key !== resumeCard?.key));
 
+	const imageById = $derived(new Map(data.inspirations.map((i) => [i.id, i])));
+
 	const filtered = $derived.by(() => {
 		if (byMeaning && meaning) {
-			const byId = new Map(data.inspirations.map((i) => [i.id, i]));
 			return meaning.ids.flatMap((id) => {
-				const i = byId.get(id);
+				const i = imageById.get(id);
 				// The ranking covers the whole library (or the project it was asked in); keep to the project shown now.
 				const inSelected = selected === 'none' ? i?.project_id === null : selected === 'all' || i?.project_id === selected;
 				return i && inSelected && (!level || i.level === level) ? [i] : [];
@@ -224,10 +225,10 @@
 		if (groupMode === 'source') return groupBySourceProject(filtered, { noneName: t('sp.none'), ranked });
 		return null;
 	});
-	const suggestions = $derived(suggestSourceProjects(data.inspirations, dismissed));
+	const allSuggestions = $derived(suggestSourceProjects(data.inspirations));
+	const suggestions = $derived(dismissed.size ? allSuggestions.filter((s) => !dismissed.has(s.key)) : allSuggestions);
 	/** Dismissed suggestions that would still apply. */
-	const hiddenSuggestions = $derived(dismissed.size ? suggestSourceProjects(data.inspirations).length - suggestions.length : 0);
-	const imageById = $derived(new Map(data.inspirations.map((i) => [i.id, i])));
+	const hiddenSuggestions = $derived(allSuggestions.length - suggestions.length);
 
 	/** Turn a grouping on (the other one goes off), or off when it is already on. */
 	function toggleGroup(mode: Exclude<GroupMode, ''>) {
@@ -1233,6 +1234,8 @@
 		border-radius: var(--radius);
 		overflow: hidden;
 		text-decoration: none;
+		content-visibility: auto;
+		contain-intrinsic-size: auto 260px;
 		transition: transform 0.12s ease, box-shadow 0.12s ease;
 	}
 	.card:hover { transform: translateY(-2px); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.07); }

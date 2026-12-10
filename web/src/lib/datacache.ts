@@ -12,6 +12,8 @@ const PREFIX = 'mb:data:';
 const RECHECK_MS = 30_000;
 
 const mem = new Map<string, unknown>();
+/** Serialized JSON string per key, avoiding double JSON.stringify and redundant localStorage writes. */
+const rawMem = new Map<string, string>();
 const fresh = new Map<string, unknown>();
 const checkedAt = new Map<string, number>();
 const seenGen = new Map<string, number>();
@@ -21,6 +23,11 @@ const ver = new Map<string, number>();
 /** Bumped by forceNextLoad (a change) and clearCached (sign-out). */
 let gen = 0;
 let epoch = 0;
+
+/** Monotonic version that bumps on any data write or sign-out (used by derived client caches). */
+export function cacheVersion(): number {
+	return gen + epoch;
+}
 
 function storage(): Storage | null {
 	try {
@@ -43,19 +50,34 @@ function read(key: string): unknown {
 	try {
 		const v = JSON.parse(raw);
 		mem.set(key, v);
+		rawMem.set(key, raw);
 		return v;
 	} catch {
 		return undefined;
 	}
 }
 
-function write(key: string, v: unknown) {
+/** Read a cached value without triggering a network request, or undefined when missing/stale-forced. */
+export function peekCached<T>(key: string): T | undefined {
+	const prevGen = seenGen.get(key) ?? 0;
+	if (prevGen < gen) return undefined;
+	return read(key) as T | undefined;
+}
+
+function write(key: string, v: unknown): { serialized: string; changed: boolean } {
+	const prev = rawMem.get(key);
+	const serialized = JSON.stringify(v);
+	const changed = prev === undefined || serialized !== prev;
 	mem.set(key, v);
-	try {
-		storage()?.setItem(PREFIX + key, JSON.stringify(v));
-	} catch {
-		/* full or blocked: memory only */
+	rawMem.set(key, serialized);
+	if (changed) {
+		try {
+			storage()?.setItem(PREFIX + key, serialized);
+		} catch {
+			/* full or blocked: memory only */
+		}
 	}
+	return { serialized, changed };
 }
 
 /** Start a server read of `key`. Its answer may be kept only while nothing newer happened: no other
@@ -103,12 +125,13 @@ export async function swrLoad<T>(key: string, fetcher: () => Promise<T>, refresh
 		checkedAt.set(key, now());
 		inflight.add(key);
 		const valid = startRead(key);
-		const before = JSON.stringify(cached);
+		const before = rawMem.get(key) ?? JSON.stringify(cached);
+		rawMem.set(key, before);
 		fetcher()
 			.then((v) => {
 				if (!valid()) return;
-				write(key, v);
-				if (JSON.stringify(v) !== before) {
+				const { serialized } = write(key, v);
+				if (serialized !== before) {
 					fresh.set(key, v);
 					refresh();
 				}
@@ -131,6 +154,7 @@ export function clearCached(): void {
 	epoch++;
 	inflight.clear();
 	mem.clear();
+	rawMem.clear();
 	fresh.clear();
 	checkedAt.clear();
 	seenGen.clear();

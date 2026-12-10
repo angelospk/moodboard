@@ -316,6 +316,11 @@ func searchInspirations(app core.App, uid string, a searchArgs) ([]map[string]an
 		return nil, err
 	}
 	names := map[string]string{}
+	if ps, err := app.FindRecordsByFilter("projects", "user_id = {:u}", "", 0, 0, dbx.Params{"u": uid}); err == nil {
+		for _, p := range ps {
+			names[p.Id] = p.GetString("name")
+		}
+	}
 	lv := levelNames(app, uid)
 	out := []map[string]any{}
 	for _, r := range rs {
@@ -323,13 +328,7 @@ func searchInspirations(app core.App, uid string, a searchArgs) ([]map[string]an
 		if !containsAll(have, want) || a.Unlabeled && (hasSuggestion(r) || r.GetString("level") != "" && len(have) > 0) {
 			continue
 		}
-		pid := r.GetString("project_id")
-		if pid != "" && names[pid] == "" {
-			if p, err := app.FindRecordById("projects", pid); err == nil {
-				names[pid] = p.GetString("name")
-			}
-		}
-		out = append(out, publicRow(r, names[pid], lv))
+		out = append(out, publicRow(r, names[r.GetString("project_id")], lv))
 		if len(out) == limit {
 			break
 		}
@@ -477,11 +476,26 @@ func clampLimit(n, def, max int) int {
 
 // hitRows is the MCP view of search hits: the usual inspiration row plus the score.
 func hitRows(app core.App, uid string, hits []hit) []map[string]any {
+	if len(hits) == 0 {
+		return []map[string]any{}
+	}
+	ids := make([]string, len(hits))
+	for i, h := range hits {
+		ids[i] = h.ID
+	}
+	recs, err := app.FindRecordsByIds("inspirations", ids)
+	if err != nil {
+		return []map[string]any{}
+	}
+	byID := make(map[string]*core.Record, len(recs))
+	for _, r := range recs {
+		byID[r.Id] = r
+	}
 	lv := levelNames(app, uid)
 	out := make([]map[string]any, 0, len(hits))
 	for _, h := range hits {
-		r, err := app.FindRecordById("inspirations", h.ID)
-		if err != nil {
+		r := byID[h.ID]
+		if r == nil {
 			continue
 		}
 		row := publicRow(r, "", lv)

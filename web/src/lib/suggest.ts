@@ -1,6 +1,7 @@
 import type PocketBase from 'pocketbase';
 
-const MAX_SIDE = 1024;
+/** 768px fits a single Gemini vision tile (258 tokens instead of 2–4 tiles) and halves upload size. */
+const MAX_SIDE = 768;
 
 export interface LabelSuggestion {
 	/** A level id of the user, or ''. */
@@ -8,23 +9,22 @@ export interface LabelSuggestion {
 	tags: string[];
 }
 
-/** ~1024px JPEG, so the model call is fast. The original when the canvas API is missing or fails. */
+/** ~768px JPEG, so the model call is fast. The original when the canvas API is missing or fails. */
 async function smallBlob(file: Blob): Promise<Blob> {
 	if (typeof createImageBitmap !== 'function' || typeof OffscreenCanvas !== 'function') return file;
+	let bitmap: ImageBitmap | null = null;
 	try {
-		const bitmap = await createImageBitmap(file);
-		try {
-			const scale = Math.min(1, MAX_SIDE / Math.max(bitmap.width, bitmap.height));
-			const canvas = new OffscreenCanvas(Math.round(bitmap.width * scale), Math.round(bitmap.height * scale));
-			const context = canvas.getContext('2d');
-			if (!context) return file;
-			context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-			return await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.8 });
-		} finally {
-			bitmap.close();
-		}
+		bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+		const scale = Math.min(1, MAX_SIDE / Math.max(bitmap.width, bitmap.height));
+		const canvas = new OffscreenCanvas(Math.max(1, Math.round(bitmap.width * scale)), Math.max(1, Math.round(bitmap.height * scale)));
+		const context = canvas.getContext('2d');
+		if (!context) return file;
+		context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+		return await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.75 });
 	} catch {
 		return file;
+	} finally {
+		bitmap?.close();
 	}
 }
 

@@ -66,6 +66,8 @@
 		/** Screen px at the bottom covered by the panel sheet on a phone. */
 		bottomInset?: number;
 		onselect: (id: string) => void;
+		/** Fires on pointerdown on a card so a viewer can pre-warm its image before pointerup. */
+		oncardintent?: (id: string) => void;
 		/** Open the full-screen viewer for a card without selecting it. Undefined hides the card's button. */
 		onexpand?: (id: string) => void;
 		onbackground: () => void;
@@ -110,6 +112,7 @@
 		rightInset,
 		bottomInset = 0,
 		onselect,
+		oncardintent,
 		onexpand,
 		onbackground,
 		oncontext,
@@ -151,6 +154,11 @@
 	const zoneBoxes = new Map<string, { x: number; y: number; w: number; h: number }>();
 	const nodeEls = new Map<string, HTMLElement>();
 	const zoneEls = new Map<string, HTMLElement>();
+	const lastNodePos = new Map<string, { x: number; y: number }>();
+	const lastZoneGeom = new Map<string, { x: number; y: number; w: number; h: number; hidden: boolean }>();
+	let stageW = $state(1280);
+	let stageH = $state(800);
+	let cachedStageRect: DOMRect | null = null;
 	/** Last known position per node key; survives filter changes and reloads of the same map. */
 	const mem = new Map<string, { x?: number; y?: number; fx?: number | null; fy?: number | null }>();
 	let seededScope: string | null = null;
@@ -182,18 +190,48 @@
 	const cardWidth = $derived(size * view.k);
 	const showBoxes = $derived(cardWidth >= 200);
 
-	// Sharp layer: the 480px thumbnail blurs once a card is wider than that on screen. When the zoom
-	// has rested for a moment and cards need more pixels, the full file loads on top of the thumbnail
-	// and fades in (see .hi). Zooming back out keeps it; it costs nothing more.
+	// Sharp layer: cards stay on lightweight 480 px thumbnails on overview open (preventing Retina/Incognito
+	// HD floods) and upgrade to hi-res ONLY when the user proactively zooms in — and only for cards
+	// intersecting the visible viewport (keeping already-loaded HD cards so panning back never flickers).
+	let userZoomed = $state(false);
 	let sharp = $state(false);
 	let sharpTimer: ReturnType<typeof setTimeout> | undefined;
+	const hiMounted = new Set<string>();
 	$effect(() => {
-		const need = cardWidth * (typeof devicePixelRatio === 'number' ? devicePixelRatio : 1) > 440;
+		const need = (userZoomed && cardWidth > 360) || cardWidth > 520;
 		clearTimeout(sharpTimer);
-		if (!need || sharp) return;
-		sharpTimer = setTimeout(() => (sharp = true), 250);
+		if (!need) {
+			sharp = false;
+			return;
+		}
+		if (sharp) return;
+		sharpTimer = setTimeout(() => (sharp = true), 200);
 		return () => clearTimeout(sharpTimer);
 	});
+	const visBounds = $derived.by(() => {
+		const k = view.k || 1;
+		const pad = size;
+		return {
+			x0: -view.x / k - pad,
+			y0: -view.y / k - pad,
+			x1: (stageW - view.x) / k + pad,
+			y1: (stageH - view.y) / k + pad
+		};
+	});
+	function wantsHi(n: CardNode): boolean {
+		if (hiMounted.has(n.id)) return true;
+		if (!sharp) return false;
+		const nx = n.x ?? 0;
+		const ny = n.y ?? 0;
+		const hw = n.w * 0.5;
+		const hh = n.h * 0.5;
+		const b = visBounds;
+		if (nx + hw >= b.x0 && nx - hw <= b.x1 && ny + hh >= b.y0 && ny - hh <= b.y1) {
+			hiMounted.add(n.id);
+			return true;
+		}
+		return false;
+	}
 
 	/** The stored thumbnail is not there yet (a card just uploaded): show the full image instead.
 	 *  When the full image fails as well, this <img> shows «no image» instead of a broken icon (CSS).
@@ -303,7 +341,14 @@
 
 	/** The canvas changed shape a lot (rotation, window resize): lay the zones out for it. */
 	function watchStage(el: HTMLElement) {
+		const updateRect = () => {
+			cachedStageRect = el.getBoundingClientRect();
+			stageW = el.clientWidth || cachedStageRect.width || 1280;
+			stageH = el.clientHeight || cachedStageRect.height || 800;
+		};
+		updateRect();
 		const obs = new ResizeObserver(() => {
+			updateRect();
 			const a = aspect();
 			if (!nodes.length || Math.abs(Math.log(a / lastAspect)) < 0.25) return;
 			zoneOrigins.clear();
@@ -324,6 +369,10 @@
 			void flushSaves();
 			fresh = true;
 			seededScope = loadedScope;
+			userZoomed = false;
+			hiMounted.clear();
+			lastNodePos.clear();
+			lastZoneGeom.clear();
 			mem.clear();
 			zoneOrigins.clear();
 			for (const [key, p] of Object.entries(seed ?? {})) {
@@ -476,25 +525,49 @@
 	}
 
 	function placeNode(n: CardNode, el: HTMLElement) {
-		el.style.transform = `translate(${n.x ?? 0}px, ${n.y ?? 0}px) translate(-50%, -50%)`;
+		const x = n.x ?? 0;
+		const y = n.y ?? 0;
+		const prev = lastNodePos.get(n.id);
+		if (prev && Math.abs(prev.x - x) < 0.05 && Math.abs(prev.y - y) < 0.05) return;
+		lastNodePos.set(n.id, { x, y });
+		el.style.transform = `translate(${x}px, ${y}px) translate(-50%, -50%)`;
+	}
+
+	function drawZone(tag: string) {
+		const ms = members.get(tag);
+		if (!ms) return;
+		const el = zoneEls.get(tag);
+		const box = zoneBox(ms, dragId);
+		if (box) zoneBoxes.set(tag, box);
+		else zoneBoxes.delete(tag);
+		if (!el) return;
+		const prev = lastZoneGeom.get(tag);
+		if (!box) {
+			if (!prev || !prev.hidden) {
+				lastZoneGeom.set(tag, { x: 0, y: 0, w: 0, h: 0, hidden: true });
+				el.style.display = 'none';
+			}
+			return;
+		}
+		if (
+			prev &&
+			!prev.hidden &&
+			Math.abs(prev.x - box.x) < 0.1 &&
+			Math.abs(prev.y - box.y) < 0.1 &&
+			Math.abs(prev.w - box.w) < 0.1 &&
+			Math.abs(prev.h - box.h) < 0.1
+		) {
+			return;
+		}
+		lastZoneGeom.set(tag, { x: box.x, y: box.y, w: box.w, h: box.h, hidden: false });
+		el.style.display = '';
+		el.style.transform = `translate(${box.x}px, ${box.y}px)`;
+		el.style.width = `${box.w}px`;
+		el.style.height = `${box.h}px`;
 	}
 
 	function drawZones() {
-		for (const [tag, ms] of members) {
-			const el = zoneEls.get(tag);
-			const box = zoneBox(ms, dragId);
-			if (box) zoneBoxes.set(tag, box);
-			else zoneBoxes.delete(tag);
-			if (!el) continue;
-			if (!box) {
-				el.style.display = 'none';
-				continue;
-			}
-			el.style.display = '';
-			el.style.transform = `translate(${box.x}px, ${box.y}px)`;
-			el.style.width = `${box.w}px`;
-			el.style.height = `${box.h}px`;
-		}
+		for (const tag of members.keys()) drawZone(tag);
 	}
 
 	function onTick() {
@@ -517,8 +590,9 @@
 			const el = e.target as HTMLElement;
 			const n = byId.get(el.dataset.id ?? '');
 			if (!n) continue;
-			const w = el.offsetWidth;
-			const h = el.offsetHeight;
+			const box = e.borderBoxSize?.[0];
+			const w = box ? box.inlineSize : el.offsetWidth;
+			const h = box ? box.blockSize : el.offsetHeight;
 			if (!w || !h) continue;
 			const shot = el.querySelector<HTMLElement>('.shot');
 			const bh = shot ? shot.offsetHeight + CARD_PAD : h;
@@ -545,13 +619,17 @@
 	function registerCard(id: string) {
 		return (el: HTMLElement) => {
 			nodeEls.set(id, el);
+			lastNodePos.delete(id);
 			const n = byId.get(id);
 			if (n) placeNode(n, el);
 			ro ??= new ResizeObserver(onResize);
 			ro.observe(el);
 			return () => {
 				ro?.unobserve(el);
-				if (nodeEls.get(id) === el) nodeEls.delete(id);
+				if (nodeEls.get(id) === el) {
+					nodeEls.delete(id);
+					lastNodePos.delete(id);
+				}
 			};
 		};
 	}
@@ -559,9 +637,13 @@
 	function registerZone(tag: string) {
 		return (el: HTMLElement) => {
 			zoneEls.set(tag, el);
-			drawZones();
+			lastZoneGeom.delete(tag);
+			drawZone(tag);
 			return () => {
-				if (zoneEls.get(tag) === el) zoneEls.delete(tag);
+				if (zoneEls.get(tag) === el) {
+					zoneEls.delete(tag);
+					lastZoneGeom.delete(tag);
+				}
 			};
 		};
 	}
@@ -615,12 +697,15 @@
 
 	// ---------------------------------------------------------- Pan and zoom
 
-	function stageRect() {
-		return stage?.getBoundingClientRect() ?? new DOMRect(0, 0, 1, 1);
+	function stageRect(fresh = false) {
+		if (!fresh && cachedStageRect) return cachedStageRect;
+		cachedStageRect = stage?.getBoundingClientRect() ?? new DOMRect(0, 0, 1, 1);
+		return cachedStageRect;
 	}
 
 	/** Fit every card into the visible part of the canvas. `explicit` stops later automatic fits. */
 	export function fit(explicit = true) {
+		userZoomed = false;
 		if (explicit) {
 			autoFit = false;
 			fitPending = false;
@@ -662,6 +747,8 @@
 		const px = clientX - rect.left;
 		const py = clientY - rect.top;
 		const k = clamp(view.k * factor, K_MIN, K_MAX);
+		if (factor > 1) userZoomed = true;
+		else if (k <= 1.05) userZoomed = false;
 		const wx = (px - view.x) / view.k;
 		const wy = (py - view.y) / view.k;
 		view = { k, x: px - wx * k, y: py - wy * k };
@@ -713,6 +800,7 @@
 	function onStageDown(e: PointerEvent) {
 		if (e.pointerType === 'mouse' && e.button !== 0) return;
 		if ((e.target as HTMLElement).closest('.node, .zhead')) return;
+		stageRect(true);
 		autoFit = false;
 		(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
 		pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -735,6 +823,7 @@
 			const mx = (a.x + b.x) / 2 - rect.left;
 			const my = (a.y + b.y) / 2 - rect.top;
 			const k = clamp((pinch.k * Math.hypot(a.x - b.x, a.y - b.y)) / pinch.dist, K_MIN, K_MAX);
+			if (k > pinch.k * 1.05) userZoomed = true;
 			view = { k, x: mx - pinch.wx * k, y: my - pinch.wy * k };
 			return;
 		}
@@ -828,6 +917,8 @@
 	function cardDown(e: PointerEvent, n: CardNode) {
 		if (e.pointerType === 'mouse' && e.button !== 0) return;
 		e.stopPropagation();
+		stageRect(true);
+		oncardintent?.(n.item.id);
 		(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
 		if (e.pointerType === 'touch') {
 			// A second finger turns any drag into a pinch, wherever the fingers land.
@@ -888,7 +979,7 @@
 		d.lastY = e.clientY;
 		const el = nodeEls.get(d.n.id);
 		if (el) placeNode(d.n, el);
-		drawZones();
+		if (d.n.zone !== null) drawZone(d.n.zone);
 		const spot = spotAtClient(e.clientX, e.clientY);
 		const target = spot.zone !== null && spot.zone !== d.n.zone ? spot.zone : null;
 		if (target !== dropZone) dropZone = target;
@@ -1327,7 +1418,7 @@
 						{#if url}
 							{#key url}<img src={url} alt="" loading="lazy" decoding="async" draggable="false" onerror={(e) => thumbMissing(e.currentTarget as HTMLImageElement, urlOf(item))} {@attach imgReady} />
 							<span class="missing gone">{t('common.noImage')}</span>{/key}
-							{#if sharp && url !== urlOf(item)}
+							{#if url !== urlOf(item) && wantsHi(n)}
 								<img class="hi" src={urlOf(item)} alt="" loading="lazy" decoding="async" draggable="false" {@attach hiReady} />
 							{/if}
 						{:else}
@@ -1426,6 +1517,7 @@
 		width: 0;
 		height: 0;
 		transform-origin: 0 0;
+		will-change: transform;
 		transition: opacity 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
 	}
 	/* Laid out but not shown yet: the board appears once, in place. */
@@ -1590,6 +1682,7 @@
 		background: var(--raised);
 		padding: 6px;
 		border-radius: 6px;
+		contain: layout style;
 		box-shadow:
 			0 1px 2px rgb(0 0 0 / 0.06),
 			0 8px 24px -12px rgb(0 0 0 / 0.25);

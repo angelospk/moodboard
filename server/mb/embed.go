@@ -8,11 +8,13 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 )
 
@@ -24,14 +26,46 @@ type EmbedConfig struct {
 	Dim        int           // vector length; default 768. A different value re-embeds every image.
 	DailyLimit int           // image embeds per user per UTC day; default 5000
 	QueryLimit int           // search queries per user per UTC day; default 300
-	Pause      time.Duration // wait after each image; default 300ms (the backfill is not in a hurry)
+	Pause      time.Duration // wait after each image; default 100ms
 	RetryDelay time.Duration // wait before the single retry; default 5s
 }
 
+const (
+	embedWorkers    = 3
+	queryCacheMax   = 256
+	queryCacheTTL   = time.Hour
+	embedQueueDepth = 128
+)
+
+type qCacheEntry struct {
+	vec []float32
+	at  time.Time
+}
+
+// newAIHTTPClient builds a pooled HTTP/2 client so consecutive Gemini calls reuse TLS sessions.
+func newAIHTTPClient(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Timeout: timeout,
+		Transport: &http.Transport{
+			Proxy: http.ProxyFromEnvironment,
+			DialContext: (&net.Dialer{
+				Timeout:   15 * time.Second,
+				KeepAlive: 30 * time.Second,
+			}).DialContext,
+			ForceAttemptHTTP2:     true,
+			MaxIdleConns:          16,
+			MaxIdleConnsPerHost:   8,
+			IdleConnTimeout:       90 * time.Second,
+			TLSHandshakeTimeout:   10 * time.Second,
+			ExpectContinueTimeout: time.Second,
+		},
+	}
+}
+
 // Embedder computes one embedding per image of every user who switched on users.embed_enabled, and
-// embeds search queries. Work runs in one background goroutine, one image at a time. The database
-// says what is missing (a row with no vector, or made by another model or dimension), so a restart,
-// a changed config or a new consent only needs a Backfill; nothing is kept in the queue that matters.
+// embeds search queries. Work runs in a small pool of background workers. The database says what is
+// missing (a row with no vector, or made by another model or dimension), so a restart, a changed
+// config or a new consent only needs a Backfill; nothing is kept in the queue that matters.
 type Embedder struct {
 	app    core.App
 	cfg    EmbedConfig
@@ -40,8 +74,13 @@ type Embedder struct {
 	stop   chan struct{}
 	wg     sync.WaitGroup
 
-	mu   sync.Mutex
-	used map[string]int // "<kind>|<user id>|<UTC date>" -> calls today
+	qMu     sync.Mutex
+	inQueue map[string]struct{} // queued OR currently being processed (prevents concurrent duplicate embeds)
+	requeue map[string]struct{} // file replaced while already in-flight: re-enqueue once current run ends
+
+	mu     sync.Mutex
+	used   map[string]int // "<kind>|<user id>|<UTC date>" -> calls today
+	qcache map[string]qCacheEntry
 }
 
 // embedders lets the routes and MCP tools find the embedder of their app.
@@ -74,26 +113,45 @@ func EnableEmbeddings(app core.App, cfg EmbedConfig) *Embedder {
 		cfg.QueryLimit = 300
 	}
 	if cfg.Pause == 0 {
-		cfg.Pause = 300 * time.Millisecond
+		cfg.Pause = 100 * time.Millisecond
 	}
 	if cfg.RetryDelay == 0 {
 		cfg.RetryDelay = 5 * time.Second
 	}
 	m := &Embedder{
-		app: app, cfg: cfg, client: &http.Client{Timeout: 60 * time.Second},
-		queue: make(chan string, 64), stop: make(chan struct{}), used: map[string]int{},
+		app:     app,
+		cfg:     cfg,
+		client:  newAIHTTPClient(60 * time.Second),
+		queue:   make(chan string, embedQueueDepth),
+		stop:    make(chan struct{}),
+		inQueue: map[string]struct{}{},
+		requeue: map[string]struct{}{},
+		used:    map[string]int{},
+		qcache:  map[string]qCacheEntry{},
 	}
-	go func() {
-		for id := range m.queue {
-			m.process(id)
-			m.wg.Done()
-		}
-	}()
+	for i := 0; i < embedWorkers; i++ {
+		go func() {
+			for id := range m.queue {
+				m.process(id)
+				m.qMu.Lock()
+				delete(m.inQueue, id)
+				_, again := m.requeue[id]
+				if again {
+					delete(m.requeue, id)
+				}
+				m.qMu.Unlock()
+				if again {
+					m.enqueue(id, false)
+				}
+				m.wg.Done()
+			}
+		}()
+	}
 	embedders.Store(app, m)
 
 	app.OnRecordAfterCreateSuccess("inspirations").BindFunc(func(e *core.RecordEvent) error {
 		if m.consents(e.Record.GetString("user_id")) {
-			m.enqueue(e.Record.Id)
+			m.enqueue(e.Record.Id, false)
 		}
 		return e.Next()
 	})
@@ -101,7 +159,7 @@ func EnableEmbeddings(app core.App, cfg EmbedConfig) *Embedder {
 		// Only a replaced file or a new crop needs a new vector; every other edit (and the colors save) does not.
 		o := e.Record.Original()
 		if (e.Record.GetString("image") != o.GetString("image") || basisOf(e.Record) != basisOf(o)) && m.consents(e.Record.GetString("user_id")) {
-			m.enqueue(e.Record.Id)
+			m.enqueue(e.Record.Id, true)
 		}
 		return e.Next()
 	})
@@ -140,22 +198,49 @@ func (m *Embedder) consents(uid string) bool {
 	return err == nil && u.GetBool("embed_enabled")
 }
 
-func (m *Embedder) enqueue(id string) {
+func (m *Embedder) markQueued(id string, forceRequeue bool) bool {
+	m.qMu.Lock()
+	defer m.qMu.Unlock()
+	if _, ok := m.inQueue[id]; ok {
+		if forceRequeue {
+			m.requeue[id] = struct{}{}
+		}
+		return false
+	}
+	m.inQueue[id] = struct{}{}
+	return true
+}
+
+func (m *Embedder) unmarkQueued(id string) {
+	m.qMu.Lock()
+	delete(m.inQueue, id)
+	m.qMu.Unlock()
+}
+
+func (m *Embedder) enqueue(id string, forceRequeue bool) {
+	if !m.markQueued(id, forceRequeue) {
+		return
+	}
 	m.wg.Add(1)
 	select {
 	case m.queue <- id:
 	default: // full: the next Backfill finds it
+		m.unmarkQueued(id)
 		m.wg.Done()
 	}
 }
 
 // enqueueWait waits for room in the queue. It reports false when the server is stopping.
 func (m *Embedder) enqueueWait(id string) bool {
+	if !m.markQueued(id, false) {
+		return true
+	}
 	m.wg.Add(1)
 	select {
 	case m.queue <- id:
 		return true
 	case <-m.stop:
+		m.unmarkQueued(id)
 		m.wg.Done()
 		return false
 	}
@@ -199,16 +284,36 @@ func (m *Embedder) Backfill() {
 		return
 	}
 	for _, u := range users {
-		recs, err := m.app.FindRecordsByFilter("inspirations", "user_id = {:u} && image != ''", "-created_at", 0, 0, map[string]any{"u": u.Id})
+		if !m.hasBudget("img", u.Id, m.cfg.DailyLimit) {
+			continue
+		}
+		// One SQL LEFT JOIN finds only missing, stale or cropped rows instead of loading every row.
+		var rows []struct {
+			Id    string `db:"id"`
+			Crop  string `db:"crop"`
+			Basis string `db:"basis"`
+			Stale int    `db:"stale"`
+		}
+		err := m.app.DB().NewQuery(`SELECT i.id AS id, COALESCE(i.crop, '') AS crop, COALESCE(f.basis, '') AS basis,
+			CASE WHEN f.id IS NULL OR f.vec = '' OR f.model != {:m} OR f.dim != {:d} OR f.image != i.image THEN 1 ELSE 0 END AS stale
+			FROM inspirations i
+			LEFT JOIN image_features f ON f.inspiration_id = i.id
+			WHERE i.user_id = {:u} AND i.image != ''
+			  AND (f.id IS NULL OR f.vec = '' OR f.model != {:m} OR f.dim != {:d} OR f.image != i.image OR COALESCE(f.basis, '') != {:b0} OR COALESCE(i.crop, '') != '')
+			ORDER BY i.created_at DESC`).
+			Bind(dbx.Params{"u": u.Id, "m": m.cfg.Model, "d": m.cfg.Dim, "b0": viewBasis + "|"}).All(&rows)
 		if err != nil {
 			m.app.Logger().Warn("embed backfill: list images failed", "error", err)
 			continue
 		}
-		for _, r := range recs {
+		for _, row := range rows {
+			if row.Stale == 0 && row.Basis == basisOfCrop(row.Crop) {
+				continue
+			}
 			if !m.hasBudget("img", u.Id, m.cfg.DailyLimit) {
 				break
 			}
-			if m.needs(r) && !m.enqueueWait(r.Id) {
+			if !m.enqueueWait(row.Id) {
 				return
 			}
 		}
@@ -293,14 +398,14 @@ func (m *Embedder) readThumb(r *core.Record) (aiImage, error) { return thumbImag
 // thumbImage reads the record's 480 px thumbnail (making it first) for a model call. A type the
 // models do not read gives errEmbedSkip.
 func thumbImage(app core.App, r *core.Record, done <-chan struct{}) (aiImage, error) {
-	if _, err := ensureThumb(app, r, done); err != nil {
-		return aiImage{}, err
-	}
 	fsys, err := app.NewFilesystem()
 	if err != nil {
 		return aiImage{}, err
 	}
 	defer fsys.Close()
+	if _, err := ensureThumbFS(fsys, r, done); err != nil {
+		return aiImage{}, err
+	}
 	rd, err := fsys.GetReader(thumbKeyOf(r))
 	if err != nil {
 		return aiImage{}, err
@@ -317,12 +422,39 @@ func thumbImage(app core.App, r *core.Record, done <-chan struct{}) (aiImage, er
 	return img, nil
 }
 
-// EmbedQuery embeds a search text. It counts one call against the user's daily query budget.
+// EmbedQuery embeds a search text, returning a cached vector for repeated queries of the same user.
+// A cache miss counts one call against the user's daily query budget.
 func (m *Embedder) EmbedQuery(uid, q string) ([]float32, error) {
+	ck := uid + "|" + m.cfg.Model + "|" + fmt.Sprintf("%d", m.cfg.Dim) + "|" + strings.ToLower(strings.TrimSpace(q))
+	now := time.Now()
+	m.mu.Lock()
+	if ent, ok := m.qcache[ck]; ok && now.Sub(ent.at) < queryCacheTTL {
+		m.mu.Unlock()
+		return ent.vec, nil
+	}
+	m.mu.Unlock()
+
 	if !m.take("query", uid, m.cfg.QueryLimit) {
 		return nil, errAILimit
 	}
-	return m.embed([]any{map[string]any{"text": "task: search result | query: " + q}})
+	vec, err := m.embed([]any{map[string]any{"text": "task: search result | query: " + q}})
+	if err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	if len(m.qcache) >= queryCacheMax {
+		var oldestKey string
+		oldestAt := now
+		for k, v := range m.qcache {
+			if oldestKey == "" || v.at.Before(oldestAt) {
+				oldestKey, oldestAt = k, v.at
+			}
+		}
+		delete(m.qcache, oldestKey)
+	}
+	m.qcache[ck] = qCacheEntry{vec: vec, at: now}
+	m.mu.Unlock()
+	return vec, nil
 }
 
 // embed sends one Content with the given parts (a single image or text, never several: Gemini would
@@ -365,8 +497,9 @@ func normalize(v []float64) []float32 {
 	if n == 0 {
 		return out
 	}
+	inv := 1 / n
 	for i, x := range v {
-		out[i] = float32(x / n)
+		out[i] = float32(x * inv)
 	}
 	return out
 }

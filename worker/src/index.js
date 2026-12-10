@@ -119,6 +119,8 @@ const ageOf = (hit, now) => Math.floor((now() - Number(hit.headers.get('x-stored
 
 /** The refreshes running in this isolate, by cache key: many visitors of one old copy start one fetch. */
 const refreshing = new Set();
+/** Cold-miss renders currently in flight in this isolate, by cache key + accept format. */
+const inflightRenders = new Map();
 function refresh(key, ctx, job) {
 	if (refreshing.has(key.url)) return;
 	refreshing.add(key.url);
@@ -261,15 +263,25 @@ export async function handle(request, env, ctx, { fetch, cache, now = Date.now }
 		}
 	}
 
-	const out = await render(env, originUrl, target, accept, fetch, where);
-	if (out.gone) return out.gone; // private or unknown: never cached, no retry
-	const res = out.res;
-	if (!res || !res.ok) return fetch(originUrl); // the resizer failed: serve the plain (stripped) file
-	if (!usable(res, accept)) return fetch(originUrl);
-	const type = res.headers.get('content-type') || 'application/octet-stream';
-	if (!key) return forBrowser(res.body, type, TTL);
-	ctx.waitUntil(store(cache, key, res.clone().body, type, now));
-	return forBrowser(res.body, type, TTL);
+	const inflightKey = `${key ? key.url : `${originUrl}|w=${target.width}`}|${pickFormat(accept, { avif: false })}`;
+	let pending = inflightRenders.get(inflightKey);
+	if (!pending) {
+		pending = render(env, originUrl, target, accept, fetch, where)
+			.then(async (out) => {
+				if (out.gone) return { gone: out.gone, buf: null, type: '' };
+				if (!usable(out.res, accept)) return { gone: null, res: out.res, buf: null, type: '' };
+				const type = out.res.headers.get('content-type') || 'application/octet-stream';
+				const buf = await out.res.arrayBuffer();
+				return { gone: null, buf, type };
+			})
+			.finally(() => inflightRenders.delete(inflightKey));
+		inflightRenders.set(inflightKey, pending);
+	}
+	const out = await pending;
+	if (out.gone) return out.gone.clone(); // private or unknown: never cached, no retry
+	if (out.buf === null) return fetch(originUrl); // the resizer failed or type unusable: serve plain (stripped) file
+	if (key) ctx.waitUntil(store(cache, key, out.buf, out.type, now));
+	return forBrowser(out.buf, out.type, TTL);
 }
 
 /** Is this a copy worth storing: a 200 image the client can decode? */

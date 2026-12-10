@@ -2,6 +2,7 @@
 // the project description draft. Every call needs the server's embedding key and the user's consent;
 // without them the server answers `enabled: false` (or ready: false) and nothing is shown.
 import type PocketBase from 'pocketbase';
+import { cacheVersion } from './datacache.js';
 
 export interface Hit {
 	id: string;
@@ -24,6 +25,52 @@ export class SmartSearchError extends Error {
 	}
 }
 
+// Short-lived client cache for read-only matching endpoints (similar, knn-suggest, duplicates).
+// Keyed by user + datacache version so any mutation or sign-out invalidates it automatically.
+const CACHE_TTL_MS = 60_000;
+const CACHE_MAX = 128;
+const semCache = new Map<string, { at: number; value: unknown }>();
+const semInflight = new Map<string, Promise<unknown>>();
+let semVer = -1;
+
+function cacheKey(pb: PocketBase, key: string): string {
+	const v = cacheVersion();
+	if (v !== semVer) {
+		semCache.clear();
+		semVer = v;
+	}
+	const uid = pb.authStore?.record?.id ?? '';
+	return `${pb.baseURL}|${uid}|${v}|${key}`;
+}
+
+async function cachedCall<T>(pb: PocketBase, key: string, load: () => Promise<T>, shouldCache: (v: T) => boolean = () => true): Promise<T> {
+	const k = cacheKey(pb, key);
+	const hit = semCache.get(k);
+	const now = Date.now();
+	if (hit && now - hit.at < CACHE_TTL_MS) return hit.value as T;
+	const pending = semInflight.get(k);
+	if (pending) return pending as Promise<T>;
+	const p = load()
+		.then((v) => {
+			if (shouldCache(v)) {
+				if (semCache.size >= CACHE_MAX) {
+					const oldest = semCache.keys().next().value;
+					if (oldest !== undefined) semCache.delete(oldest);
+				}
+				semCache.set(k, { at: Date.now(), value: v });
+			}
+			return v;
+		})
+		.finally(() => semInflight.delete(k));
+	semInflight.set(k, p);
+	return p;
+}
+
+/** Drop cached semantic responses (used when the user explicitly refreshes). */
+export function clearSemanticCache(): void {
+	semCache.clear();
+}
+
 async function call<T>(pb: PocketBase, path: string, options: { method?: string; query?: Record<string, string> } = {}): Promise<T> {
 	try {
 		return await pb.send<T>(path, { requestKey: null, ...options });
@@ -44,11 +91,18 @@ export interface SimilarResult {
 	/** False while the image has no vector yet. */
 	ready: boolean;
 	results: Hit[];
+	/** Present on project-scoped queries: true when other projects have similar images. */
+	has_other?: boolean;
 }
 
 /** Images that look like image `id`: of its own project, or of all projects. No model call. */
 export function similarTo(pb: PocketBase, id: string, scope: 'project' | 'all', limit = 12): Promise<SimilarResult> {
-	return call<SimilarResult>(pb, `/api/mb/inspirations/${encodeURIComponent(id)}/similar`, { query: { scope, limit: String(limit) } });
+	return cachedCall(
+		pb,
+		`sim:${id}:${scope}:${limit}`,
+		() => call<SimilarResult>(pb, `/api/mb/inspirations/${encodeURIComponent(id)}/similar`, { query: { scope, limit: String(limit) } }),
+		(r) => r.ready // never cache "not ready yet" while embedding runs in background
+	);
 }
 
 export interface KnnSuggestion {
@@ -60,13 +114,20 @@ export interface KnnSuggestion {
 
 /** A level and tags from the labels of the most similar images. No model call. */
 export function knnSuggest(pb: PocketBase, id: string): Promise<KnnSuggestion> {
-	return call<KnnSuggestion>(pb, `/api/mb/inspirations/${encodeURIComponent(id)}/knn-suggest`);
+	return cachedCall(
+		pb,
+		`knn:${id}`,
+		() => call<KnnSuggestion>(pb, `/api/mb/inspirations/${encodeURIComponent(id)}/knn-suggest`),
+		(r) => r.ready
+	);
 }
 
 /** The ids of images that show almost the same picture as `id`. */
 export async function duplicatesOf(pb: PocketBase, id: string): Promise<string[]> {
-	const out = await call<{ pairs: { a: string; b: string }[] }>(pb, '/api/mb/duplicates', { query: { id } });
-	return out.pairs.map((p) => (p.a === id ? p.b : p.a));
+	return cachedCall(pb, `dup:${id}`, async () => {
+		const out = await call<{ pairs: { a: string; b: string }[] }>(pb, '/api/mb/duplicates', { query: { id } });
+		return out.pairs.map((p) => (p.a === id ? p.b : p.a));
+	});
 }
 
 export interface EmbedStatus {

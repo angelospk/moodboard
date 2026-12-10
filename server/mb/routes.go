@@ -138,22 +138,35 @@ type position struct {
 
 // SavePositions upserts node positions of one map scope for the user.
 func SavePositions(app core.App, userId, scope string, ps []position) error {
-	coll, err := app.FindCollectionByNameOrId("map_positions")
+	if len(ps) == 0 {
+		return nil
+	}
+	coll, err := app.FindCachedCollectionByNameOrId("map_positions")
 	if err != nil {
 		return err
 	}
 	return app.RunInTransaction(func(tx core.App) error {
+		// Load existing positions of this scope in one query instead of N individual lookups.
+		existingRows, err := tx.FindRecordsByFilter(coll, "user_id = {:u} && scope = {:s}", "", 0, 0,
+			dbx.Params{"u": userId, "s": scope})
+		if err != nil {
+			return err
+		}
+		existing := make(map[string]*core.Record, len(existingRows))
+		for _, r := range existingRows {
+			existing[r.GetString("node_key")] = r
+		}
 		for _, p := range ps {
 			if math.IsNaN(p.X) || math.IsInf(p.X, 0) || math.IsNaN(p.Y) || math.IsInf(p.Y, 0) {
 				continue
 			}
-			r, err := tx.FindFirstRecordByFilter(coll, "user_id = {:u} && scope = {:s} && node_key = {:k}",
-				dbx.Params{"u": userId, "s": scope, "k": p.Key})
-			if err != nil {
+			r := existing[p.Key]
+			if r == nil {
 				r = core.NewRecord(coll)
 				r.Set("user_id", userId)
 				r.Set("scope", scope)
 				r.Set("node_key", p.Key)
+				existing[p.Key] = r
 			} else if r.GetFloat("x") == p.X && r.GetFloat("y") == p.Y {
 				continue // unchanged: no write, no realtime event
 			}
@@ -183,13 +196,29 @@ func handleSavePositions(e *core.RequestEvent) error {
 
 // DeletePositions removes node positions, in one scope or (scope "") in every scope.
 func DeletePositions(app core.App, userId, scope string, keys []string) error {
-	filter := "user_id = {:u} && node_key = {:k}"
-	if scope != "" {
-		filter += " && scope = {:s}"
+	if len(keys) == 0 {
+		return nil
+	}
+	coll, err := app.FindCachedCollectionByNameOrId("map_positions")
+	if err != nil {
+		return err
 	}
 	return app.RunInTransaction(func(tx core.App) error {
-		for _, key := range keys {
-			rs, err := tx.FindRecordsByFilter("map_positions", filter, "", 0, 0, dbx.Params{"u": userId, "k": key, "s": scope})
+		const chunk = 200
+		for i := 0; i < len(keys); i += chunk {
+			end := min(i+chunk, len(keys))
+			args := make([]any, end-i)
+			for j, k := range keys[i:end] {
+				args[j] = k
+			}
+			exps := []dbx.Expression{
+				dbx.HashExp{"user_id": userId},
+				dbx.In("node_key", args...),
+			}
+			if scope != "" {
+				exps = append(exps, dbx.HashExp{"scope": scope})
+			}
+			rs, err := tx.FindAllRecords(coll, exps...)
 			if err != nil {
 				return err
 			}
