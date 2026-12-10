@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { t } from '#lib/i18n.js';
 	// Full-screen view of one image, with a crop tool. The crop is only a rectangle stored on the row
 	// (fractions of the image); the file stays whole. The viewer, like every other view, shows only the
@@ -116,7 +117,7 @@
 	 *  (a tab left open past it). Empty until known. */
 	let hiUrl = $state('');
 	$effect(() => {
-		const want = wantHi && hiSrc && hiSrc !== src ? hiSrc : '';
+		const want = wantHi && needsHi && hiSrc ? hiSrc : '';
 		if (!want) return;
 		void renewedUrl(pb, want).then((u) => {
 			if (hiSrc === want) hiUrl = u;
@@ -128,27 +129,62 @@
 	let mainNatural = $state(0);
 	/** Width of the whole image on screen at zoom 1 (with a crop, wider than the stage). */
 	let layerW = $state(0);
-	/** Zoom stops where one image pixel fills one screen pixel; Shift + wheel goes past it. */
 	/** The large copy failed to load: the shown image is the largest there is. */
 	let hiFailed = $state(false);
+	/** The shown copy is the whole original: the 2048 px size only shrinks wider images (scale-down), so
+	 *  a narrower answer is every pixel there is, and the 4096 px copy would be the same file again. */
+	const mainIsFull = $derived(ready && mainNatural > 0 && mainNatural < 2048);
+	/** A separate large copy would add pixels. */
+	const needsHi = $derived(!!hiSrc && hiSrc !== src && !hiFailed && !mainIsFull);
+	/** Zoom stops where one image pixel fills one screen pixel; Shift + wheel goes past it. */
 	const capK = $derived(
-		hiReady ? pixelCap(hiNatural, layerW) : (hiSrc === src || hiFailed) && ready ? pixelCap(mainNatural, layerW) : MAX_ZOOM
+		hiReady ? pixelCap(hiNatural, layerW) : !needsHi && ready ? pixelCap(mainNatural, layerW) : MAX_ZOOM
 	);
-	let pastCap = false;
+	/** The zoom limit of a gesture: never below the current zoom, so a cap that arrives late (the large
+	 *  copy loaded while zoomed past it) stops zooming in without pulling the picture back. */
+	const zoomMax = () => Math.max(view.k, capK);
 	$effect(() => {
-		if (zoomed || loupe) wantHi = true;
+		if ((zoomed || loupe) && needsHi) wantHi = true;
 	});
 	/** Proactively start loading the HD copy when the user reaches for zoom or loupe. */
 	function warmHi() {
-		if (hiSrc && hiSrc !== src && !hiFailed) wantHi = true;
+		if (needsHi) wantHi = true;
 	}
-	// The large copy arrived and shows fewer pixels than the zoom asks for: step back to 100% of them.
+	const saveData = () =>
+		(globalThis.navigator as { connection?: { saveData?: boolean } } | undefined)?.connection?.saveData === true;
+	// A picture wider than 2048 px: load its large copy quietly a moment after the main one, so zooming
+	// in is sharp at once. Low priority (see the hi image) while nobody zooms.
 	$effect(() => {
-		if (capK < view.k && !pastCap && stage) {
-			const { w, h } = frameSize();
-			setView(zoomTo(view, capK, w / 2, h / 2, w, h, capK), true);
-		}
+		if (!ready || !needsHi || mainNatural < 2048 || wantHi || editing || saveData()) return;
+		const timer = setTimeout(() => (wantHi = true), 450);
+		return () => clearTimeout(timer);
 	});
+	/** The large copy has just replaced the shown one while zoomed: the HD badge pulses once. */
+	let hiJustReady = $state(false);
+	$effect(() => {
+		// Only the arrival of the large copy starts it: a pan or zoom afterwards must not end the pulse.
+		if (!hiReady || !untrack(() => (zoomed || loupe) && hiNatural > mainNatural)) return;
+		hiJustReady = true;
+		const timer = setTimeout(() => (hiJustReady = false), 1400);
+		return () => {
+			clearTimeout(timer);
+			hiJustReady = false;
+		};
+	});
+	/** Show the large copy only once the browser has decoded it, so the swap does not stall a frame. */
+	function hiLoad(e: Event) {
+		const img = e.currentTarget as HTMLImageElement;
+		const target = hiSrc ?? '';
+		const nat = img.naturalWidth;
+		void (img.decode?.() ?? Promise.resolve())
+			.catch(() => {})
+			.then(() => {
+				if (hiSrc === target) {
+					hiNatural = nat;
+					hiLoaded = target;
+				}
+			});
+	}
 
 	// ---------- loupe: hold Z (or the dock button) for a round magnifier that follows the pointer ----------
 	const LOUPE = 220;
@@ -193,8 +229,7 @@
 	function zoomStep(factor: number) {
 		if (!stage || editing) return;
 		const { w, h } = frameSize();
-		pastCap = false;
-		setView(zoomAt(view, factor, w / 2, h / 2, w, h, capK), true);
+		setView(zoomAt(view, factor, w / 2, h / 2, w, h, zoomMax()), true);
 	}
 	function resetZoom() {
 		setView({ ...RESET }, true);
@@ -207,8 +242,7 @@
 			const { r, w, h } = frameSize();
 			// A trackpad pinch arrives as a wheel event with ctrlKey and small deltas: zoom a bit faster.
 			const f = wheelFactor(e.ctrlKey ? e.deltaY * 4 : e.deltaY, e.deltaMode);
-			pastCap = e.shiftKey;
-			setView(zoomAt(view, f, e.clientX - r.left, e.clientY - r.top, w, h, e.shiftKey ? MAX_ZOOM : capK), false);
+			setView(zoomAt(view, f, e.clientX - r.left, e.clientY - r.top, w, h, e.shiftKey ? MAX_ZOOM : zoomMax()), false);
 		};
 		el.addEventListener('wheel', onWheel, { passive: false });
 		return () => el.removeEventListener('wheel', onWheel);
@@ -241,8 +275,7 @@
 		if (pinch && pointers.size === 2) {
 			const [a, b] = [...pointers.values()];
 			const mid = { x: (a.x + b.x) / 2 - r.left, y: (a.y + b.y) / 2 - r.top };
-			pastCap = false;
-			setView(pinchView(pinch.from, pinch.mid, mid, Math.hypot(a.x - b.x, a.y - b.y) / pinch.dist, w, h, capK), false);
+			setView(pinchView(pinch.from, pinch.mid, mid, Math.hypot(a.x - b.x, a.y - b.y) / pinch.dist, w, h, zoomMax()), false);
 		} else if (zoomed) {
 			setView(panBy(view, now.x - last.x, now.y - last.y, w, h), false);
 		}
@@ -260,8 +293,7 @@
 		if (editing || !stage || performance.now() - shownAt < 500) return;
 		if (zoomed) return resetZoom();
 		const { r, w, h } = frameSize();
-		pastCap = false;
-		setView(zoomTo(view, DBLCLICK_ZOOM, e.clientX - r.left, e.clientY - r.top, w, h, capK), true);
+		setView(zoomTo(view, DBLCLICK_ZOOM, e.clientX - r.left, e.clientY - r.top, w, h, zoomMax()), true);
 	}
 
 	function measure(el: HTMLImageElement) {
@@ -294,7 +326,7 @@
 			hiLoaded = '';
 			hiUrl = '';
 			hiFailed = false;
-			pastCap = false;
+			hiJustReady = false;
 			shownAt = performance.now();
 		}
 	});
@@ -567,7 +599,7 @@
 							loadedSrc = src ?? '';
 							failedSrc = '';
 						}} onerror={() => ((loadedSrc = src ?? ''), (failedSrc = src ?? ''))} {@attach measure} />
-						{#if wantHi && hiSrc && hiSrc !== src && hiUrl}
+						{#if wantHi && needsHi && hiUrl}
 							<img
 								class="hi"
 								class:ready={hiReady}
@@ -576,11 +608,8 @@
 								aria-hidden="true"
 								draggable="false"
 								decoding="async"
-								fetchpriority="high"
-								onload={(e) => {
-									hiNatural = (e.currentTarget as HTMLImageElement).naturalWidth;
-									hiLoaded = hiSrc ?? '';
-								}}
+								fetchpriority={zoomed || loupe ? 'high' : 'low'}
+								onload={hiLoad}
 								onerror={() => (hiFailed = true)}
 							/>
 						{/if}
@@ -681,7 +710,7 @@
 					<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8h9" /></svg>
 				</button>
 				<button type="button" class="level" title={view.k >= capK - 0.01 && capK < MAX_ZOOM ? t('viewer.atPixels') : `${t('viewer.zoomReset')} (0)`} disabled={!zoomed} onclick={resetZoom} aria-live="polite">
-					{Math.round(view.k * 100)}%{#if zoomed && wantHi && hiSrc !== src && !hiReady && !hiFailed}<span class="dot" title={t('viewer.hiLoading')}></span>{/if}
+					{Math.round(view.k * 100)}%{#if (zoomed || loupe) && needsHi}{#if !hiReady}<span class="hdbadge loading" title={t('viewer.hiLoading')}><i class="hds" aria-hidden="true"></i>HD</span>{:else if hiNatural > mainNatural}<span class="hdbadge ready" class:pop={hiJustReady} title={t('viewer.hiReady')}>HD</span>{/if}{/if}
 				</button>
 				<button type="button" class="tool icon" aria-label={t('viewer.zoomIn')} title={`${t('viewer.zoomIn')} (+)`} disabled={view.k >= capK - 0.01} onpointerenter={warmHi} onfocus={warmHi} onclick={() => zoomStep(1.5)}>
 					<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8h9M8 3.5v9" /></svg>
@@ -899,10 +928,16 @@
 	.layer .hi {
 		opacity: 0;
 	}
-	.main.ready,
-	.layer .hi.ready {
+	.main.ready {
 		opacity: 1;
 		transition: opacity 140ms ease-out;
+	}
+	/* The large copy fades in over the shown one (already decoded, see hiLoad). */
+	.layer .hi {
+		transition: opacity 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
+	}
+	.layer .hi.ready {
+		opacity: 1;
 	}
 	.zoom {
 		position: absolute;
@@ -965,19 +1000,54 @@
 		cursor: default;
 		color: rgb(236 232 224 / 0.6);
 	}
-	/* The large copy is still loading. */
-	.zoombar .dot {
-		position: absolute;
-		top: 6px;
-		right: 8px;
-		width: 5px;
-		height: 5px;
-		border-radius: 50%;
-		background: var(--accent);
-		animation: pulse 1s ease-in-out infinite alternate;
+	/* HD: the large copy is loading (muted, small spinner) or shows now (accent, one pulse). */
+	.hdbadge {
+		display: inline-flex;
+		align-items: center;
+		gap: 3px;
+		margin-left: 6px;
+		padding: 1px 5px;
+		border-radius: var(--r-pill);
+		border: 1px solid rgb(255 255 255 / 0.18);
+		font-size: 10px;
+		font-weight: 600;
+		letter-spacing: 0.04em;
+		line-height: 1.3;
+		vertical-align: 1px;
+		transition: color 0.22s ease-out, border-color 0.22s ease-out, background-color 0.22s ease-out;
 	}
-	@keyframes pulse {
-		to { opacity: 0.25; }
+	.hdbadge.loading {
+		color: rgb(236 232 224 / 0.55);
+	}
+	.hdbadge.ready {
+		color: var(--accent);
+		border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+		background: color-mix(in srgb, var(--accent) 12%, transparent);
+	}
+	.hdbadge.pop {
+		animation: hdPop 0.6s cubic-bezier(0.2, 0.8, 0.2, 1);
+	}
+	.hds {
+		width: 7px;
+		height: 7px;
+		border-radius: 50%;
+		border: 1.5px solid currentColor;
+		border-right-color: transparent;
+		animation: hdSpin 0.8s linear infinite;
+	}
+	@keyframes hdSpin {
+		to { transform: rotate(360deg); }
+	}
+	@keyframes hdPop {
+		0% { transform: scale(1); }
+		40% { transform: scale(1.18); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent); }
+		100% { transform: scale(1); box-shadow: 0 0 0 0 transparent; }
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.hdbadge.pop,
+		.hds {
+			animation: none;
+		}
 	}
 	/* The cached 480px thumbnail shows immediately at 0ms while the sharp viewer copy loads on top. */
 	.ph {

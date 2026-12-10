@@ -44,12 +44,22 @@
 // refresh deletes it when the origin no longer names that version (recropped) or says 404 (private).
 // Without ?v= (old URLs) the version is asked first, as before. When it cannot be confirmed (no secret,
 // error, timeout, an origin that sends none) the cache is neither read nor written.
+//
+// A ?v= copy is fresh for VERSIONED_TTL and may stand in until VERSIONED_STALE: its URL names one picture,
+// so an edit changes the URL, and the background check still deletes it when the board went private.
+// A ?v= miss asks the origin once per board (GET .../{project}/src, the same secret), not once per image;
+// that answer serves the board's other images in this isolate for TTL seconds. The stale check always
+// asks the per-image route. Responses carry x-cache: HIT, STALE or MISS.
 
 import { cfImageOptions, parseWidth, pickFormat, SIZES } from './policy.js';
 
 export const TTL = 60;
 /** How long past TTL an old copy may still be served once, while a fresh one is fetched in the background. */
 export const STALE = 3600;
+/** A ?v=<ver> image URL names one picture: a crop or a new file changes ?v=, so its copy may stay fresh
+ *  longer (browser and edge). A stale one is still checked with the origin in the background. */
+export const VERSIONED_TTL = 3600;
+export const VERSIONED_STALE = 86400;
 const RESOLVE_TIMEOUT_MS = 1500;
 // Only the clean copies the backend made: <record>/crops_<name>/<file> (metadata stripped) and
 // <record>/thumbs_<name>/<file> (re-encoded). An original, <record>/<name>, never matches.
@@ -57,6 +67,7 @@ const KEY = /^mbinspirations\/[A-Za-z0-9_-]+\/(crops|thumbs)_[A-Za-z0-9_.-]+\/[A
 const cleanKey = (k) => typeof k === 'string' && KEY.test(k) && !k.includes('..');
 const VERSION = /^[A-Za-z0-9]{8,64}$/;
 const FILE_PATH = /^\/api\/mb\/public\/[^/]+\/files\/[^/]+$/;
+const FILE_PARTS = /^\/api\/mb\/public\/([^/]+)\/files\/([^/]+)$/;
 const BOARD_PATH = /^\/api\/mb\/public\/[^/]+$/;
 
 /** The size to serve, or null when this request is not a public image. ?w= as for the private images;
@@ -87,17 +98,17 @@ export function acceptsType(accept, type) {
 	return !!best && best[1] > 0;
 }
 
-/** What the browser gets: it may keep the file for the time that is left, a shared cache may not. */
-function forBrowser(body, contentType, maxAge) {
-	return new Response(body, {
-		status: 200,
-		headers: {
-			'content-type': contentType || 'application/octet-stream',
-			'cache-control': `private, max-age=${maxAge}`,
-			vary: 'Accept',
-			'access-control-allow-origin': '*'
-		}
-	});
+/** What the browser gets: it may keep the file for the time that is left, a shared cache may not.
+ *  x-cache (HIT, STALE, MISS) shows in DevTools whether the edge copy answered. */
+function forBrowser(body, contentType, maxAge, cacheState) {
+	const headers = {
+		'content-type': contentType || 'application/octet-stream',
+		'cache-control': `private, max-age=${maxAge}`,
+		vary: 'Accept',
+		'access-control-allow-origin': '*'
+	};
+	if (cacheState) headers['x-cache'] = cacheState;
+	return new Response(body, { status: 200, headers });
 }
 
 /** The board JSON: the VPS answer's content type is kept, the browser gets the time that is left. */
@@ -152,6 +163,17 @@ function toOrigin(originUrl, request) {
  *  path asks the origin again and settles it (404 for a private board, the file for a public one). */
 async function resolveKey(env, pathname, fetch) {
 	if (!env.RESOLVE_SECRET) return null;
+	return resolveOne(env, pathname, fetch);
+}
+
+const cleanSrc = (src) => {
+	if (!src || typeof src !== 'object') return null;
+	const { key, thumb, ver } = src;
+	if (typeof ver !== 'string' || !VERSION.test(ver)) return null;
+	return { key: cleanKey(key) ? key : '', thumb: cleanKey(thumb) ? thumb : '', ver };
+};
+
+async function resolveOne(env, pathname, fetch) {
 	let res;
 	try {
 		res = await fetch(`${env.ORIGIN}${pathname}/src`, {
@@ -163,12 +185,60 @@ async function resolveKey(env, pathname, fetch) {
 	}
 	if (!res.ok) return null;
 	try {
-		const { key, thumb, ver } = await res.json();
-		if (typeof ver !== 'string' || !VERSION.test(ver)) return null;
-		return { key: cleanKey(key) ? key : '', thumb: cleanKey(thumb) ? thumb : '', ver };
+		return cleanSrc(await res.json());
 	} catch {
 		return null;
 	}
+}
+
+/** The board resolver answers ({id: {key, thumb, ver}}) per cache, so a test's fresh cache starts empty
+ *  and production (one caches.default per isolate) shares them across requests. */
+const boardSrc = new WeakMap();
+function boardState(cache) {
+	let st = boardSrc.get(cache);
+	if (!st) boardSrc.set(cache, (st = { done: new Map(), inflight: new Map() }));
+	return st;
+}
+
+/** One GET .../{project}/src for the whole board, shared by the requests that arrive while it runs.
+ *  Null when the origin has no such route (an older backend), says 404, fails or times out. */
+function fetchBoardSrc(env, project, fetch, st, now) {
+	let p = st.inflight.get(project);
+	if (p) return p;
+	p = (async () => {
+		try {
+			const res = await fetch(`${env.ORIGIN}/api/mb/public/${project}/src`, {
+				headers: { 'x-mb-resolve': env.RESOLVE_SECRET },
+				signal: AbortSignal.timeout(RESOLVE_TIMEOUT_MS)
+			});
+			if (!res.ok) return null;
+			const map = await res.json();
+			if (!map || typeof map !== 'object' || Array.isArray(map)) return null;
+			st.done.set(project, { map, at: now() });
+			return map;
+		} catch {
+			return null;
+		}
+	})().finally(() => st.inflight.delete(project));
+	st.inflight.set(project, p);
+	return p;
+}
+
+/** resolveKey for a ?v= request: a cold board asks the origin once for all its images (one call instead
+ *  of one per image), and that answer serves the board's other images for TTL seconds, the same bound
+ *  as the board JSON. An image the board answer does not name (added since, or an older backend) is
+ *  asked on its own, as before. */
+async function resolveViaBoard(env, pathname, fetch, cache, now) {
+	if (!env.RESOLVE_SECRET) return null;
+	const parts = FILE_PARTS.exec(pathname);
+	if (!parts || !cache) return resolveOne(env, pathname, fetch);
+	const [, project, id] = parts;
+	const st = boardState(cache);
+	const known = st.done.get(project);
+	let map = known && now() - known.at < TTL * 1000 ? known.map : null;
+	if (!map) map = await fetchBoardSrc(env, project, fetch, st, now);
+	if (map && Object.hasOwn(map, id)) return cleanSrc(map[id]);
+	return resolveOne(env, pathname, fetch);
 }
 
 /** Resize the stored file in the image bucket. Null unless the resizer really ran and returned an image
@@ -193,10 +263,10 @@ async function resizeFromBucket(env, where, target, accept, fetch) {
 /** Store a 200 answer under key, with the time it was stored. The Cache API drops an entry when its
  *  max-age ends (measured: the copy was gone at 60 s), so max-age is STALE here; ageOf() and TTL decide
  *  what is still fresh. */
-function store(cache, key, body, type, now) {
+function store(cache, key, body, type, now, stale = STALE) {
 	return cache.put(
 		key,
-		new Response(body, { status: 200, headers: { 'content-type': type, 'cache-control': `public, max-age=${STALE}`, 'x-stored-at': String(now()) } })
+		new Response(body, { status: 200, headers: { 'content-type': type, 'cache-control': `public, max-age=${stale}`, 'x-stored-at': String(now()) } })
 	);
 }
 
@@ -245,6 +315,8 @@ export async function handle(request, env, ctx, { fetch, cache, now = Date.now }
 	// the origin. Without it the origin names the version first, and nothing is read or written unless it does.
 	const reqVer = url.searchParams.get('v');
 	const hasValidVer = typeof reqVer === 'string' && VERSION.test(reqVer);
+	const ttl = hasValidVer ? VERSIONED_TTL : TTL;
+	const stale = hasValidVer ? VERSIONED_STALE : STALE;
 	let where = hasValidVer ? undefined : await resolveKey(env, url.pathname, fetch);
 	const keyVer = hasValidVer ? reqVer : where?.ver;
 	const key = keyVer ? keyFor(keyVer) : null;
@@ -252,26 +324,27 @@ export async function handle(request, env, ctx, { fetch, cache, now = Date.now }
 	if (hit) {
 		const age = ageOf(hit, now);
 		const type = hit.headers.get('content-type');
-		if (age < TTL) {
-			if (acceptsType(accept, type)) return forBrowser(hit.body, type, TTL - age);
+		if (age < ttl) {
+			if (acceptsType(accept, type)) return forBrowser(hit.body, type, ttl - age, 'HIT');
 			return fetch(originUrl); // stored type is not decodable by this client: plain file
 		}
-		if (age < STALE && unserved(hit) && acceptsType(accept, type)) {
+		if (age < stale && unserved(hit) && acceptsType(accept, type)) {
 			const copy = hit.clone();
 			refresh(key, ctx, async () => {
 				await markServed(cache, key, copy);
-				// Ask the origin again: the copy goes when the board went private or the picture changed.
+				// Ask the origin again (never the board answer kept here): the copy goes when the board went
+				// private or the picture changed.
 				const current = hasValidVer ? await resolveKey(env, url.pathname, fetch) : where;
 				if (!current || current.ver !== keyVer) return void (await cache.delete(key));
 				const out = await render(env, originUrl, target, accept, fetch, current);
 				if (out.gone) await cache.delete(key);
-				else if (usable(out.res, accept)) await store(cache, key, out.res.body, out.res.headers.get('content-type') || 'application/octet-stream', now);
+				else if (usable(out.res, accept)) await store(cache, key, out.res.body, out.res.headers.get('content-type') || 'application/octet-stream', now, stale);
 			});
-			return forBrowser(hit.body, type, 0);
+			return forBrowser(hit.body, type, 0, 'STALE');
 		}
 	}
 
-	if (hasValidVer) where = await resolveKey(env, url.pathname, fetch);
+	if (hasValidVer) where = await resolveViaBoard(env, url.pathname, fetch, cache, now);
 	// Stored only under a version the origin confirmed: a stale or forged ?v= gets the current picture, unkept.
 	const storeKey = where && where.ver === keyVer ? key : null;
 	const inflightKey = `${storeKey ? storeKey.url : `${originUrl}|w=${target.width}|ver=${where?.ver ?? ''}`}|${format}`;
@@ -294,8 +367,8 @@ export async function handle(request, env, ctx, { fetch, cache, now = Date.now }
 	const out = await pending;
 	if (out.gone) return out.gone.clone(); // private or unknown: never cached, no retry
 	if (out.buf === null) return fetch(originUrl); // the resizer failed or type unusable: serve plain (stripped) file
-	if (storeKey) ctx.waitUntil(store(cache, storeKey, out.buf, out.type, now));
-	return forBrowser(out.buf, out.type, TTL);
+	if (storeKey) ctx.waitUntil(store(cache, storeKey, out.buf, out.type, now, stale));
+	return forBrowser(out.buf, out.type, storeKey ? ttl : TTL, 'MISS');
 }
 
 /** Is this a copy worth storing: a 200 image the client can decode? */

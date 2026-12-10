@@ -332,6 +332,7 @@ export const en: Record<keyof typeof el, string> = {
 	'viewer.zoomReset': 'Whole image',
 	'viewer.zoomHint': 'Wheel or pinch to zoom · drag to move · hold Z for the loupe · double-click or Esc to reset',
 	'viewer.hiLoading': 'Loading the full resolution…',
+	'viewer.hiReady': 'Full resolution (HD)',
 	'viewer.loupe': 'Loupe',
 	'viewer.loupeTitle': 'Loupe (hold Z)',
 	'viewer.atPixels': '100% of the real pixels. Shift + wheel to go further.',

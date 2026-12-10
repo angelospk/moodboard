@@ -30,6 +30,7 @@ func bindShare(se *core.ServeEvent) {
 	se.Router.GET("/api/mb/public/{project}", handlePublicBoard)
 	se.Router.GET("/api/mb/public/{project}/files/{id}", handlePublicFile)
 	se.Router.GET("/api/mb/public/{project}/files/{id}/src", handlePublicSrc)
+	se.Router.GET("/api/mb/public/{project}/src", handlePublicBoardSrc)
 }
 
 // publicProject returns the project when it exists and is public; nil otherwise.
@@ -169,9 +170,7 @@ func publicVersionOf(r *core.Record) string {
 // and a server without a secret all get the plain 404. The board check runs on every call, so a board
 // turned private stops here at once.
 func handlePublicSrc(e *core.RequestEvent) error {
-	secret, _ := resolveSecret.Load().(string)
-	got := e.Request.Header.Get("X-MB-Resolve")
-	if secret == "" || subtle.ConstantTimeCompare([]byte(got), []byte(secret)) != 1 {
+	if !resolverAllowed(e) {
 		return publicNotFound(e)
 	}
 	r := publicImage(e)
@@ -179,47 +178,103 @@ func handlePublicSrc(e *core.RequestEvent) error {
 		return publicNotFound(e)
 	}
 	e.Response.Header().Set("Cache-Control", "no-store")
+	ks := keyStore{app: e.App}
+	defer ks.close()
+	src, err := ks.srcOf(r)
+	if err != nil {
+		// No filesystem is a passing failure: a 500 keeps the Worker from caching an answer without keys.
+		return e.InternalServerError("", err)
+	}
+	return e.JSON(http.StatusOK, src)
+}
+
+// handlePublicBoardSrc is handlePublicSrc for every image of a public board in one call: the Worker asks
+// once per board instead of once per image on a cold board (67 calls over the home connection before).
+// Same secret, same board check, same rules per image (a cropped image names no bucket key).
+func handlePublicBoardSrc(e *core.RequestEvent) error {
+	if !resolverAllowed(e) {
+		return publicNotFound(e)
+	}
+	p := publicProject(e.App, e.Request.PathValue("project"))
+	if p == nil {
+		return publicNotFound(e)
+	}
+	rows, err := e.App.FindRecordsByFilter("inspirations", "project_id = {:p} && user_id = {:u} && image != ''", "", 0, 0,
+		dbx.Params{"p": p.Id, "u": p.GetString("user_id")})
+	if err != nil {
+		return e.InternalServerError("", err)
+	}
+	e.Response.Header().Set("Cache-Control", "no-store")
+	ks := keyStore{app: e.App}
+	defer ks.close()
+	out := make(map[string]map[string]string, len(rows))
+	for _, r := range rows {
+		src, err := ks.srcOf(r)
+		if err != nil {
+			return e.InternalServerError("", err)
+		}
+		out[r.Id] = src
+	}
+	return e.JSON(http.StatusOK, out)
+}
+
+// resolverAllowed: only a caller with the shared secret, in the header, while the resolver is on.
+func resolverAllowed(e *core.RequestEvent) bool {
+	secret, _ := resolveSecret.Load().(string)
+	got := e.Request.Header.Get("X-MB-Resolve")
+	return secret != "" && subtle.ConstantTimeCompare([]byte(got), []byte(secret)) == 1
+}
+
+// keyStore checks which clean copies exist, opening the filesystem at most once and only when a key is
+// not yet in knownKeys.
+type keyStore struct {
+	app  core.App
+	fsys *filesystem.System
+}
+
+func (ks *keyStore) close() {
+	if ks.fsys != nil {
+		ks.fsys.Close()
+	}
+}
+
+func (ks *keyStore) exists(k string) (bool, error) {
+	if _, ok := knownKeys.Load(k); ok {
+		return true, nil
+	}
+	if ks.fsys == nil {
+		sys, err := ks.app.NewFilesystem()
+		if err != nil {
+			return false, err
+		}
+		ks.fsys = sys
+	}
+	ok, _ := ks.fsys.Exists(k)
+	if ok {
+		knownKeys.Store(k, struct{}{})
+	}
+	return ok, nil
+}
+
+// srcOf is the resolver answer for one image: {key, thumb, ver}.
+func (ks *keyStore) srcOf(r *core.Record) (map[string]string, error) {
 	ver := publicVersionOf(r)
 	if cropOf(r) != nil {
 		// The bucket holds copies of the whole image: the Worker must ask for the cropped file instead.
-		return e.JSON(http.StatusOK, map[string]string{"key": "", "thumb": "", "ver": ver})
+		return map[string]string{"key": "", "thumb": "", "ver": ver}, nil
 	}
 	key, thumb := cropKeyOf(r, fullCrop), thumbKeyOf(r)
-	var fsys *filesystem.System
-	exists := func(k string) (bool, error) {
-		if _, ok := knownKeys.Load(k); ok {
-			return true, nil
-		}
-		if fsys == nil {
-			sys, err := e.App.NewFilesystem()
-			if err != nil {
-				return false, err
-			}
-			fsys = sys
-		}
-		ok, _ := fsys.Exists(k)
-		if ok {
-			knownKeys.Store(k, struct{}{})
-		}
-		return ok, nil
-	}
-	defer func() {
-		if fsys != nil {
-			fsys.Close()
-		}
-	}()
-	// No filesystem is a passing failure: a 500 keeps the Worker from caching an answer without keys.
-	if ok, err := exists(key); err != nil {
-		return e.InternalServerError("", err)
+	if ok, err := ks.exists(key); err != nil {
+		return nil, err
 	} else if !ok {
 		key = ""
 	}
-	if ok, err := exists(thumb); err != nil {
-		return e.InternalServerError("", err)
+	if ok, err := ks.exists(thumb); err != nil {
+		return nil, err
 	} else if !ok {
 		thumb = "" // making one here would wait for the decode slot
 	}
-	return e.JSON(http.StatusOK, map[string]string{"key": key, "thumb": thumb, "ver": ver})
+	return map[string]string{"key": key, "thumb": thumb, "ver": ver}, nil
 }
 
 // knownKeys holds the storage keys of clean copies and thumbnails seen to exist. Such a file stays while

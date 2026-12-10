@@ -331,6 +331,7 @@ export const el = {
 	'viewer.zoomReset': 'Ολόκληρη η εικόνα',
 	'viewer.zoomHint': 'Ροδέλα ή τσίμπημα για ζουμ · σύρε για μετακίνηση · κράτα Z για λούπα · διπλό κλικ ή Esc για επαναφορά',
 	'viewer.hiLoading': 'Φορτώνει η μεγάλη ανάλυση…',
+	'viewer.hiReady': 'Πλήρης ανάλυση (HD)',
 	'viewer.loupe': 'Λούπα',
 	'viewer.loupeTitle': 'Λούπα (κράτα Z)',
 	'viewer.atPixels': '100% των πραγματικών pixels. Shift + ροδέλα για παραπέρα.',
