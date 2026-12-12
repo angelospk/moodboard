@@ -1188,7 +1188,8 @@
 	function flushSaves(): Promise<void> {
 		clearTimeout(saveTimer);
 		saveTimer = undefined;
-		const db = store;
+		// Rows queued while saving was on are written even if it is off now (concept mode came on).
+		const db = pb;
 		if (!db || pendingSaves.size === 0) return writes;
 		const rows = [...pendingSaves.values()];
 		pendingSaves.clear();
@@ -1241,7 +1242,8 @@
 		const key = `i:${itemId}`;
 		mem.delete(key);
 		for (const k of pendingSaves.keys()) if (k.endsWith(`|${key}`)) pendingSaves.delete(k);
-		if (store) void serial(() => deletePosition(store, null, key), t('board.positionNotRemoved'));
+		const db = store;
+		if (db) void serial(() => deletePosition(db, null, key), t('board.positionNotRemoved'));
 	}
 
 	/** Unpin every card in view, forget their saved spots and lay the board out again. */
