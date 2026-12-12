@@ -71,9 +71,25 @@ export function nameConcepts(pb: PocketBase, project: string, k: number): Promis
 	return call(pb, '/api/mb/concepts/name', 'POST', project, k);
 }
 
-/** Keep image `id` with the group of image `anchor` ('' lets it find its own group again). */
-export async function setGroupWith(pb: PocketBase, id: string, anchor: string): Promise<void> {
-	await pb.collection('inspirations').update(id, { group_with: anchor });
+/** Order writes per image. Keep confirmed writes in `write`; only the latest intent reports completion or an error. */
+export function groupWriter(write: (id: string, anchor: string) => Promise<unknown>) {
+	const pending = new Map<string, Promise<boolean>>();
+	return (id: string, anchor: string): Promise<boolean> => {
+		const previous = pending.get(id) ?? Promise.resolve(false);
+		const next: Promise<boolean> = previous.catch(() => false).then(async (): Promise<boolean> => {
+			try {
+				await write(id, anchor);
+				return pending.get(id) === next;
+			} catch (error) {
+				if (pending.get(id) === next) throw error;
+				return false;
+			} finally {
+				if (pending.get(id) === next) pending.delete(id);
+			}
+		});
+		pending.set(id, next);
+		return next;
+	};
 }
 
 /** Zone key of «Για έλεγχο»: the images that fit their group only loosely. Not a group key. */

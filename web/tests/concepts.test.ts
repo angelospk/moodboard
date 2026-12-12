@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
 	canName,
+	groupWriter,
 	clampK,
 	conceptChips,
 	conceptKeyOf,
@@ -230,4 +231,63 @@ describe('canName (the «Ονόμασε» button: naming runs only when the user
 		const noAi = { ...answer(false), ai: false };
 		expect(canName(noAi, conceptView(noAi, items))).toBe(false);
 	});
+});
+
+
+describe('group writes', () => {
+	it('orders mark, fit and undo, ignoring superseded completions', async () => {
+		const calls: string[] = [];
+		const release: (() => void)[] = [];
+		const write = groupWriter(async (id, anchor) => {
+			calls.push(`${id}:${anchor}`);
+			await new Promise<void>((resolve) => release.push(resolve));
+		});
+		const mark = write('a', 'a');
+		const fit = write('a', 'b');
+		const undo = write('a', '');
+		await Promise.resolve(); await Promise.resolve();
+		expect(calls).toEqual(['a:a']);
+		release.shift()!();
+		expect(await mark).toBe(false);
+		await Promise.resolve(); await Promise.resolve();
+		expect(calls).toEqual(['a:a', 'a:b']);
+		release.shift()!();
+		expect(await fit).toBe(false);
+		await Promise.resolve(); await Promise.resolve();
+		release.shift()!();
+		expect(await undo).toBe(true);
+		expect(calls).toEqual(['a:a', 'a:b', 'a:']);
+	});
+	it('continues after a superseded failure and reports the latest failure', async () => {
+		const write = groupWriter(async () => { throw new Error('offline'); });
+		const first = write('a', 'a');
+		const last = write('a', 'b');
+		expect(await first).toBe(false);
+		await expect(last).rejects.toThrow('offline');
+	});
+});
+
+
+it('keeps the confirmed mark if a queued fit fails, so later undo restores it', async () => {
+	let confirmed = '';
+	let release!: () => void;
+	const write = groupWriter(async (_id, anchor) => {
+		if (anchor === 'bad') throw new Error('failed fit');
+		if (anchor === 'self') await new Promise<void>((resolve) => { release = resolve; });
+		confirmed = anchor;
+	});
+	const mark = write('a', 'self');
+	const fit = write('a', 'bad');
+	await Promise.resolve(); await Promise.resolve();
+	release();
+	expect(await mark).toBe(false);
+	await expect(fit).rejects.toThrow('failed fit');
+	expect(confirmed).toBe('self');
+	const previous = confirmed;
+	await write('a', 'other');
+	const undo = write('a', previous);
+	await Promise.resolve(); await Promise.resolve();
+	release();
+	await undo;
+	expect(confirmed).toBe('self');
 });

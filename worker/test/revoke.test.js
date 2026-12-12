@@ -204,3 +204,27 @@ describe('revocation: the 60 s bound counts from the confirmation request, also 
 		expect(out.res.status).toBe(404);
 	});
 });
+
+describe('revocation while a cache miss renders', () => {
+	for (const state of ['revoked', 'changed', 'public']) {
+		it(`rechecks an expired confirmation after a slow render: ${state}`, async () => {
+			const n = net();
+			await run(`${FILE}?w=480&v=${V1}`, n); // confirmation at t=0
+			n.clock.t += 59_000;
+			n.state.r2 = () => {
+				n.clock.t += 2_000; // the new size is ready at t=61
+				if (state === 'revoked') {
+					n.state.board = n.state.src = n.state.origin = () => new Response('gone', { status: 404 });
+				} else if (state === 'changed') {
+					n.state.src = () => resolved(V2);
+					n.state.origin = () => resized('CURRENT');
+				}
+				return resized('OLD_RENDER');
+			};
+			const out = await run(`${FILE}?w=2048&v=${V1}`, n);
+			if (state === 'revoked') expect(out.res.status).toBe(404);
+			else expect(out.text).toBe(state === 'changed' ? 'CURRENT' : 'OLD_RENDER');
+			expect(n.calls.filter((c) => c.url === BOARD_SRC)).toHaveLength(2);
+		});
+	}
+});

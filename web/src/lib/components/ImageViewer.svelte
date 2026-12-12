@@ -693,7 +693,7 @@
 					{/each}
 				</nav>
 			{:else if onsimilar && similar}
-				<p class="hint">{t('similar.none')}</p>
+				<p class="hint empty">{t('similar.none')}</p>
 			{:else}
 				<p class="hint" class:gone={hintSeen}>{t('viewer.zoomHint')}</p>
 			{/if}
@@ -1254,7 +1254,7 @@
 		.tagbar { justify-content: flex-start; }
 		.nav { position: static; transform: none; }
 		.pager { align-self: center; }
-		.pager ~ .hint { display: none; }
+		.pager ~ .hint:not(.empty) { display: none; }
 		footer { flex-direction: column; align-items: stretch; }
 		.zoombar { align-self: center; }
 		.actions { justify-content: flex-end; flex-wrap: wrap; }

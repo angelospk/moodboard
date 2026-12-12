@@ -388,6 +388,13 @@ export async function handle(request, env, ctx, { fetch, cache, now = Date.now }
 	const out = await pending;
 	if (out.gone) return out.gone.clone(); // private or unknown: never cached, no retry
 	if (out.buf === null) return fetch(originUrl); // the resizer failed or type unusable: serve plain (stripped) file
+	// Rendering can outlast the permission behind it. Never return those bytes after expiry
+	// unless the origin still confirms the same picture.
+	if (where && permitLeft(where.at, now) === 0) {
+		const current = await resolveViaBoard(env, url.pathname, fetch, cache, now);
+		if (!current || current.ver !== where.ver) return fetch(toOrigin(originUrl, request));
+		where = current;
+	}
 	if (storeKey) ctx.waitUntil(store(cache, storeKey, out.buf, out.type, now(), stale));
 	// The browser may keep it only while the confirmation behind it holds (the origin itself decided on
 	// the old path, during this request).

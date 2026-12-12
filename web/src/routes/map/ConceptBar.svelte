@@ -82,7 +82,7 @@
 			{t('concepts.ready', { n: groups })}{#if unplaced}<span class="soft">&nbsp;· {t('concepts.unplaced', { n: unplaced })}</span>{/if}
 		{/if}
 	</span>
-	{#if status === 'ready' && canName}
+	{#if canName && status !== 'naming' && status !== 'loading'}
 		<button type="button" class="cname" onclick={onname}>{t('concepts.name', { n: unnamed })}</button>
 	{/if}
 	<button type="button" class="cx" aria-label={t('concepts.close')} title={t('concepts.close')} onclick={onclose}><Icon name="x" size={14} /></button>

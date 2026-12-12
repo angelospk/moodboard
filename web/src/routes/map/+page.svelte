@@ -54,7 +54,7 @@
 		renamed,
 		REVIEW,
 		saveConceptPrefs,
-		setGroupWith,
+		groupWriter,
 		type ConceptsAnswer
 	} from '#lib/concepts.js';
 	import ContextMenu, { type MenuItem } from './ContextMenu.svelte';
@@ -313,6 +313,7 @@
 	/** Load the groups (instant, no model call). Names come only when the user asks: nameGroups. */
 	async function loadConcepts() {
 		const run = ++conceptRun;
+		namingSince = null;
 		if (!conceptKey) return; // the mode was closed meanwhile
 		const scope = project === 'all' ? '' : project;
 		const k = clampK(conceptK, inProject.length);
@@ -348,7 +349,7 @@
 	/** The «Ονόμασε ομάδες» button: one model call that names the groups without a name. */
 	async function nameGroups() {
 		if (conceptStatus === 'naming' || !conceptKey) return;
-		const run = conceptRun; // a later load or close makes this answer stale
+		const run = ++conceptRun; // invalidate pending loads as well as older naming answers
 		const scope = project === 'all' ? '' : project;
 		conceptStatus = 'naming';
 		namingSince = performance.now();
@@ -408,6 +409,13 @@
 		untrack(() => void loadConcepts());
 	});
 
+	const writeGroup = groupWriter(async (id, anchor) => {
+		await data.pb.collection('inspirations').update(id, { group_with: anchor });
+		// Keep every confirmed write, even if a newer queued intent later fails.
+		const now = items.find((i) => i.id === id);
+		if (now) setItem({ ...now, group_with: anchor });
+	});
+
 	/** «Δεν ταιριάζει»: the image pins itself (a group of one), so it moves to «Για έλεγχο». */
 	async function markNotFit(item: Inspiration, from: From = {}) {
 		if (cview?.zoneOf.get(item.id) === REVIEW) {
@@ -426,18 +434,15 @@
 				...concepts,
 				groups: concepts.groups.map((x) => ({ ...x, members: x.members.map((m) => (m.id === item.id ? { ...m, weak: true } : m)) }))
 			});
-		const now = () => items.find((i) => i.id === item.id) ?? item; // keep edits made meanwhile
 		try {
-			await setGroupWith(data.pb, item.id, item.id);
-			setItem({ ...now(), group_with: item.id });
+			if (!(await writeGroup(item.id, item.id))) return;
 			toast(
 				{
 					text: t('concepts.notFitDone'),
 					action: {
 						label: t('map.undo'),
 						run: () =>
-							void setGroupWith(data.pb, item.id, prev).then(
-								() => setItem({ ...now(), group_with: prev }),
+							void writeGroup(item.id, prev).catch(
 								() => toast({ text: t('concepts.moveFailed'), tone: 'error' }, 6000)
 							)
 					}
@@ -455,7 +460,7 @@
 	async function moveToGroup(item: Inspiration, key: string, from: From) {
 		if (key === REVIEW) return markNotFit(item, from);
 		const g = concepts?.groups.find((x) => x.key === key);
-		if (!g || g.anchor === item.id) {
+		if (!g || (g.anchor === item.id && cview?.zoneOf.get(item.id) !== REVIEW)) {
 			board?.restore(item.id, from);
 			return;
 		}
@@ -465,6 +470,7 @@
 			return;
 		}
 		const prev = item.group_with ?? '';
+		const anchor = g.anchor === item.id ? '' : g.anchor;
 		// The card flows into the group's place at once; the server's groups follow.
 		board?.restore(item.id, {});
 		if (concepts) {
@@ -478,9 +484,7 @@
 			});
 		}
 		try {
-			await setGroupWith(data.pb, item.id, g.anchor);
-			const now = () => items.find((i) => i.id === item.id) ?? item; // keep edits made meanwhile
-			setItem({ ...now(), group_with: g.anchor });
+			if (!(await writeGroup(item.id, anchor))) return;
 			const label = cview?.label.get(key) || g.name;
 			toast(
 				{
@@ -488,8 +492,7 @@
 					action: {
 						label: t('map.undo'),
 						run: () =>
-							void setGroupWith(data.pb, item.id, prev).then(
-								() => setItem({ ...now(), group_with: prev }), // the new key groups again
+							void writeGroup(item.id, prev).catch(
 								() => toast({ text: t('concepts.moveFailed'), tone: 'error' }, 6000)
 							)
 					}
