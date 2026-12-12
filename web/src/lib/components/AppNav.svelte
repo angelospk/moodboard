@@ -11,7 +11,7 @@
 
 	interface Props {
 		pb: PocketBase;
-		current: 'projects' | 'images' | 'sources';
+		current: 'projects' | 'images';
 		/** The map of what is in view (a project's map from inside that project). */
 		mapHref?: string;
 		/** Called after the level manager closes (a page may drop a filter on a removed level). */
@@ -50,7 +50,6 @@
 	<nav class="tabs" aria-label={t('nav.aria')}>
 		<a href="/" aria-current={current === 'projects' ? 'page' : undefined}>{t('nav.projects')}</a>
 		<a href="/?v=images" aria-current={current === 'images' ? 'page' : undefined}>{t('nav.images')}</a>
-		<a href="/sources" aria-current={current === 'sources' ? 'page' : undefined}>{t('common.sources')}</a>
 		<a href={mapHref}>{t('common.map')}</a>
 	</nav>
 	<div class="end">

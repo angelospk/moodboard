@@ -1,9 +1,12 @@
 import { defineConfig } from 'wxt';
+import { fileURLToPath } from 'node:url';
 
 const VERSION = process.env.EXT_VERSION || '0.0.0';
 
 export default defineConfig({
   srcDir: 'src',
+  // The web app's shared code (tag rules, save form, tag input, project pick).
+  alias: { '@shared': fileURLToPath(new URL('../web/src/lib/shared', import.meta.url)) },
   modules: ['@wxt-dev/module-svelte'],
   manifest: {
     name: 'Moodboard',

@@ -2,7 +2,7 @@
 	import { t } from '#lib/i18n.js';
 	import type PocketBase from 'pocketbase';
 	import { imageUrls, listInspirationsByIds, thumbUrl } from '#lib/inspirations.js';
-	import { clearSemanticCache, similarTo } from '#lib/semantic.js';
+	import { similarTo } from '#lib/semantic.js';
 	import type { Inspiration } from '#lib/types.js';
 	import { smart } from '#lib/smart.svelte.js';
 	import CropImg from '#lib/components/CropImg.svelte';
@@ -12,34 +12,18 @@
 	interface Props {
 		pb: PocketBase;
 		id: string;
-		/** Open a result in place (the map selects it); without it a result links to its image page. */
-		onpick?: (id: string) => void;
-		/** Show a "Select" switch: the user can tick results (the image page acts on them). */
-		selectable?: boolean;
-		/** The ticked result ids (bind). Emptied when selecting ends or the list changes. */
-		selected?: string[];
-		/** True while the user is ticking results (bind). */
-		selecting?: boolean;
+		/** Open a result in place (the map selects it). */
+		onpick: (id: string) => void;
 		/** Already-loaded inspirations by id (e.g. on the map) so results render without an extra fetch. */
 		known?: ReadonlyMap<string, Inspiration>;
 		/** Resolves an image URL from a known inspiration without calling imageUrls(). */
 		urlOf?: (i: Inspiration) => string | null;
 	}
-	let { pb, id, onpick, selectable = false, selected = $bindable([]), selecting = $bindable(false), known, urlOf }: Props = $props();
+	let { pb, id, onpick, known, urlOf }: Props = $props();
 	const enabled = $derived(smart.embed);
 
 	/** At most this many: the server already keeps only images that stand out from the rest. */
 	const LIMIT = 8;
-
-	function toggle(itemId: string) {
-		selected = selected.includes(itemId) ? selected.filter((x) => x !== itemId) : [...selected, itemId];
-	}
-
-	/** Reload the list (after the caller changed some of the images). */
-	export function refresh() {
-		clearSemanticCache();
-		again++;
-	}
 
 	let scope = $state<'project' | 'all'>('project');
 	let phase = $state<'loading' | 'ready' | 'hidden'>('loading');
@@ -47,16 +31,12 @@
 	let urls = $state<Record<string, string>>({});
 	/** This project has none, but other projects do: the row stays, so the user can switch. */
 	let elsewhere = $state(false);
-	let again = $state(0);
 	let latest = 0;
 
 	$effect(() => {
 		const s = scope;
 		const imageId = id;
-		void again;
-		selected = [];
 		if (!enabled) {
-			selecting = false;
 			phase = 'hidden';
 			return;
 		}
@@ -101,10 +81,7 @@
 				}
 				if (mine !== latest) return;
 				[items, urls, elsewhere] = [rows, u, other];
-				// A tick made on the old tiles must not reach the new list.
-				selected = [];
 				phase = rows.length || other ? 'ready' : 'hidden';
-				if (!rows.length) selecting = false;
 			} catch {
 				if (mine === latest) phase = 'hidden';
 			}
@@ -119,19 +96,6 @@
 			<div class="seg" role="group" aria-label={t('similar.title')}>
 				<button type="button" class={['chip', scope === 'project' && 'on']} aria-pressed={scope === 'project'} onclick={() => (scope = 'project')}>{t('similar.scopeProject')}</button>
 				<button type="button" class={['chip', scope === 'all' && 'on']} aria-pressed={scope === 'all'} onclick={() => (scope = 'all')}>{t('similar.scopeAll')}</button>
-				{#if selectable && items.length}
-					<button
-						type="button"
-						class={['chip', 'soft', selecting && 'on']}
-						aria-pressed={selecting}
-						onclick={() => {
-							selecting = !selecting;
-							if (!selecting) selected = [];
-						}}
-					>
-						{selecting ? t('bulk.done') : t('bulk.select')}
-					</button>
-				{/if}
 			</div>
 		</div>
 
@@ -143,24 +107,7 @@
 				{#each items as it (it.id)}
 					{@const label = it.note ? it.note.slice(0, 60) : t('item.alt')}
 					<li>
-						{#if selecting}
-							<button
-								type="button"
-								class={['tile', selected.includes(it.id) && 'picked']}
-								role="checkbox"
-								aria-checked={selected.includes(it.id)}
-								aria-label={`${t('bulk.check')}: ${label}`}
-								onclick={() => toggle(it.id)}
-							>
-								{@render thumb(it)}
-								<span class="tick" aria-hidden="true">{selected.includes(it.id) ? '✓' : ''}</span>
-							</button>
-						{:else if onpick}
-							<button type="button" class="tile" aria-label={label} onclick={() => onpick(it.id)}>{@render thumb(it)}</button>
-						{:else}
-							<!-- The image page keeps its editor state per page load, so another image needs a fresh load. -->
-							<a class="tile" href={`/i/${it.id}`} data-sveltekit-reload aria-label={label}>{@render thumb(it)}</a>
-						{/if}
+						<button type="button" class="tile" aria-label={label} onclick={() => onpick(it.id)}>{@render thumb(it)}</button>
 					</li>
 				{/each}
 			</ul>
@@ -261,33 +208,6 @@
 		.tile {
 			transition: none;
 		}
-	}
-	.tile.picked {
-		outline: 3px solid var(--accent);
-		outline-offset: -3px;
-	}
-	.tile.picked :global(img) {
-		opacity: 0.8;
-	}
-	.tick {
-		position: absolute;
-		top: 5px;
-		right: 5px;
-		display: grid;
-		place-items: center;
-		width: 20px;
-		height: 20px;
-		border-radius: var(--r-pill);
-		border: 1.5px solid #fff;
-		background: rgb(0 0 0 / 0.35);
-		color: #fff;
-		font-size: 12px;
-		line-height: 1;
-	}
-	.picked .tick {
-		background: var(--accent);
-		border-color: var(--accent);
-		color: var(--on-accent);
 	}
 	.missing {
 		display: grid;

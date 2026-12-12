@@ -2,7 +2,7 @@
 	import { reloadData } from '#lib/reload.js';
 	import { goto, preloadCode } from '$app/navigation';
 	import { page } from '$app/state';
-	import { onMount, tick } from 'svelte';
+	import { onMount, tick, untrack } from 'svelte';
 	import type { Inspiration, Level } from '#lib/types.js';
 	import { levelLabel, levelStore } from '#lib/levels.svelte.js';
 	import AppNav from '#lib/components/AppNav.svelte';
@@ -21,6 +21,8 @@
 		type UndoBatch
 	} from '#lib/sourceProjects.js';
 	import { keepPlace } from '#lib/scrollAnchor.js';
+	import { hostOf, siteCounts } from '#lib/sources.js';
+	import { editorHref } from '#lib/shared/save.js';
 	import { groupByFirstTag, parseGroupMode, type GroupMode } from '#lib/sections.js';
 	import { SvelteSet } from 'svelte/reactivity';
 	import { t, tn, timeAgo } from '#lib/i18n.js';
@@ -70,6 +72,8 @@
 
 	// Shallow navigations update `page.shallow.url`, not `page.url` (SvelteKit 3).
 	const currentUrl = $derived(page.shallow?.url ?? page.url);
+	/** Only images saved from this website; '' = every site. */
+	let site = $state(untrack(() => currentUrl.searchParams.get('site') ?? ''));
 	const selected = $derived.by(() => {
 		const p = currentUrl.searchParams.get('project');
 		return p && p !== 'all' ? p : 'all';
@@ -196,13 +200,19 @@
 
 	const imageById = $derived(new Map(data.inspirations.map((i) => [i.id, i])));
 
+	/** The images of the project shown now, before any filter. */
+	const inScope = $derived(
+		data.inspirations.filter((i) => (selected === 'none' ? i.project_id === null : selected === 'all' || i.project_id === selected))
+	);
+	const sites = $derived(siteCounts(inScope));
+
 	const filtered = $derived.by(() => {
 		if (byMeaning && meaning) {
 			return meaning.ids.flatMap((id) => {
 				const i = imageById.get(id);
 				// The ranking covers the whole library (or the project it was asked in); keep to the project shown now.
 				const inSelected = selected === 'none' ? i?.project_id === null : selected === 'all' || i?.project_id === selected;
-				return i && inSelected && (!level || i.level === level) ? [i] : [];
+				return i && inSelected && (!level || i.level === level) && (!site || hostOf(i.source_url) === site) ? [i] : [];
 			});
 		}
 		const q = query.trim().toLowerCase();
@@ -211,6 +221,7 @@
 				return false;
 			}
 			if (level && i.level !== level) return false;
+			if (site && hostOf(i.source_url) !== site) return false;
 			if (q && !i.note.toLowerCase().includes(q) && !i.tags.some((t) => t.includes(q)) && !i.source_project?.toLowerCase().includes(q)) return false;
 			return true;
 		});
@@ -900,6 +911,12 @@
 			<option value="">{t('home.allLevels')}</option>
 			{#each levelStore.list as l (l.id)}<option value={l.id}>{l.name}</option>{/each}
 		</select>
+		{#if sites.length || site}
+			<select bind:value={site} aria-label={t('home.site')}>
+				<option value="">{t('home.allSites')}</option>
+				{#each sites as s (s.host)}<option value={s.host}>{s.host} ({s.count})</option>{/each}
+			</select>
+		{/if}
 	</div>
 	{#if byMeaning}
 		<p class="mhint" aria-live="polite">
@@ -936,10 +953,10 @@
 		</div>
 	{:else if filtered.length === 0}
 		<p class="empty">
-			{#if query.trim() || level || meaning}
+			{#if query.trim() || level || site || meaning}
 				<!-- The filters hide the images: the way out is to clear them, not to add another image. -->
 				{t('home.noMatch')}
-				<button type="button" class="btn ghost" onclick={() => (clearMeaning(), (level = ''))}>{t('sources.clear')}</button>
+				<button type="button" class="btn ghost" onclick={() => (clearMeaning(), (level = ''), (site = ''))}>{t('sources.clear')}</button>
 			{:else}
 				{t('home.noImagesHere')}
 				<a href="/new">{t('home.addImage')}</a>
@@ -1022,7 +1039,7 @@
 			{@render cardBody(item)}
 		</button>
 	{:else}
-		<a class="card" href={`/i/${item.id}`}>{@render cardBody(item)}</a>
+		<a class="card" href={editorHref(item)}>{@render cardBody(item)}</a>
 	{/if}
 {/snippet}
 

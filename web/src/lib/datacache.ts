@@ -15,6 +15,8 @@ const mem = new Map<string, unknown>();
 /** Serialized JSON string per key, avoiding double JSON.stringify and redundant localStorage writes. */
 const rawMem = new Map<string, string>();
 const fresh = new Map<string, unknown>();
+/** The refresh of each key whose newer data no load has taken yet (see refreshLate). */
+const late = new Map<string, () => void>();
 const checkedAt = new Map<string, number>();
 const seenGen = new Map<string, number>();
 const inflight = new Set<string>();
@@ -99,6 +101,7 @@ export async function swrLoad<T>(key: string, fetcher: () => Promise<T>, refresh
 	else if (fresh.has(key)) {
 		const v = fresh.get(key) as T;
 		fresh.delete(key);
+		late.delete(key);
 		return v;
 	}
 	const cached = forced ? undefined : (read(key) as T | undefined);
@@ -133,6 +136,7 @@ export async function swrLoad<T>(key: string, fetcher: () => Promise<T>, refresh
 				const { serialized } = write(key, v);
 				if (serialized !== before) {
 					fresh.set(key, v);
+					late.set(key, refresh);
 					refresh();
 				}
 			})
@@ -142,6 +146,15 @@ export async function swrLoad<T>(key: string, fetcher: () => Promise<T>, refresh
 			.finally(() => inflight.delete(key));
 	}
 	return cached;
+}
+
+/** After a navigation: SvelteKit drops an invalidate made while a navigation was loading (a redirect,
+ *  a first load), so a newer answer that no load has taken asks for its refresh again, once. */
+export function refreshLate(): void {
+	for (const [key, refresh] of late) {
+		late.delete(key);
+		if (fresh.has(key)) refresh();
+	}
 }
 
 /** The next load of every key waits for the server (call it before invalidating after a change). */
@@ -156,6 +169,7 @@ export function clearCached(): void {
 	mem.clear();
 	rawMem.clear();
 	fresh.clear();
+	late.clear();
 	checkedAt.clear();
 	seenGen.clear();
 	const s = storage();

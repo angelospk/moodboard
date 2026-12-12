@@ -7,7 +7,7 @@
 	// Project board: header, tag row, canvas with tag zones, dock, inspiration panel.
 	// Board.svelte owns the canvas (simulation, pan/zoom, drag, drop, saved positions); this page owns
 	// the data, filters, selection, adding images, menus and toasts.
-	import { goto } from '$app/navigation';
+	import { goto, replaceState } from '$app/navigation';
 	import { searchByMeaning, similarTo, SmartSearchError } from '#lib/semantic.js';
 	import { needSmart, smart } from '#lib/smart.svelte.js';
 	import { page } from '$app/state';
@@ -500,6 +500,22 @@
 		// The panel may now cover the card: pan it into view once the inset is known.
 		if (id) void tick().then(() => board?.reveal(id));
 	}
+
+	// `?i=<id>` (old /i/<id> links, the save form, home cards) opens that image's panel once it is here;
+	// then the param goes, so a later close or step is not undone.
+	$effect(() => {
+		const url = page.shallow?.url ?? page.url;
+		const want = url.searchParams.get('i');
+		const it = want ? items.find((i) => i.id === want) : undefined;
+		if (!it) return;
+		untrack(() => {
+			if (level && it.level !== level) level = '';
+			select(it.id, { focus: !it.note });
+			const next = new URL(url.href);
+			next.searchParams.delete('i');
+			replaceState(next, page.state);
+		});
+	});
 
 	/** A similar image was pressed in the panel: open it here, switching project or level if needed. */
 	async function pickSimilar(id: string) {
@@ -1293,6 +1309,7 @@
 					{focusNote}
 					onsaved={onPanelSaved}
 					oncopied={onCopied}
+					onmoved={(to) => toast(t('map.movedTo', { name: data.projects.find((p) => p.id === to)?.name ?? t('common.noProject') }))}
 					ondeleted={onDeleted}
 					onclose={() => select(null)}
 					onprev={navPos > 0 ? () => step(-1) : undefined}

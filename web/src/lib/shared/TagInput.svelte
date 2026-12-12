@@ -1,6 +1,6 @@
 <script lang="ts">
-	import { t } from '#lib/i18n.js';
-	import { cleanTags } from '#lib/inspirations.js';
+	// Shared by the web app and the extension: no app imports here (see ./tags.ts).
+	import { cleanTags, tagHints } from './tags.js';
 
 	interface Props {
 		/** Chosen tags (bindable). Always lowercase, trimmed, unique. */
@@ -10,20 +10,14 @@
 		placeholder?: string;
 		/** id for the text input, so a <label for> can point at it. */
 		id?: string;
+		/** The remove button's label, e.g. «Αφαίρεση ξύλο». */
+		removeLabel: (tag: string) => string;
 	}
-	let { tags = $bindable([]), suggestions = [], placeholder = t('tags.placeholder'), id }: Props = $props();
+	let { tags = $bindable([]), suggestions = [], placeholder = '', id, removeLabel }: Props = $props();
 
 	let draft = $state('');
 
-	/** Chips to offer: past tags not chosen yet, filtered by the draft text, at most 12. */
-	const hints = $derived.by(() => {
-		const q = draft.trim().toLowerCase();
-		const chosen = new Set(tags.map((t) => t.toLowerCase()));
-		return suggestions
-			.map((s) => s.trim().toLowerCase())
-			.filter((s) => s && !chosen.has(s) && (q === '' || s.includes(q)))
-			.slice(0, 12);
-	});
+	const hints = $derived(tagHints(suggestions, tags, draft));
 
 	function add(...texts: string[]) {
 		const next = cleanTags([...tags, ...texts]);
@@ -86,7 +80,7 @@
 		{#each tags as tag (tag)}
 			<span class="chip">
 				{tag}
-				<button type="button" onclick={() => remove(tag)} aria-label={t('tags.remove', { tag })}>×</button>
+				<button type="button" onclick={() => remove(tag)} aria-label={removeLabel(tag)}>×</button>
 			</span>
 		{/each}
 		<input
@@ -129,11 +123,11 @@
 		width: 100%;
 		min-height: 2.3rem;
 		padding: 4px 6px;
-		border: 1px solid var(--line);
+		border: 1px solid var(--line, #cfcfcf);
 		border-radius: 8px;
-		background: var(--surface);
+		background: var(--surface, #fff);
 	}
-	.box:focus-within { border-color: var(--accent); }
+	.box:focus-within { border-color: var(--accent, #1b5e64); }
 
 	.chip {
 		display: inline-flex;
@@ -141,8 +135,8 @@
 		gap: 2px;
 		padding: 0.1rem 0.15rem 0.1rem 0.5rem;
 		border-radius: 999px;
-		background: color-mix(in srgb, var(--accent) 14%, transparent);
-		color: var(--text);
+		background: color-mix(in srgb, var(--accent, #1b5e64) 14%, transparent);
+		color: var(--text, #171717);
 		font-size: 0.8rem;
 		line-height: 1.6;
 		max-width: 100%;
@@ -151,7 +145,7 @@
 		border: none;
 		background: none;
 		padding: 0 0.35rem;
-		color: var(--muted);
+		color: var(--muted, #6b6b6b);
 		font-size: 0.95rem;
 		line-height: 1.2;
 		border-radius: 999px;
@@ -170,13 +164,13 @@
 
 	.suggestions { display: flex; flex-wrap: wrap; gap: 4px; }
 	.suggestion {
-		border: 1px solid var(--line);
-		background: var(--surface);
-		color: var(--muted);
+		border: 1px solid var(--line, #cfcfcf);
+		background: var(--surface, #fff);
+		color: var(--muted, #6b6b6b);
 		border-radius: 999px;
 		padding: 0.1rem 0.55rem;
 		font-size: 0.75rem;
 		line-height: 1.6;
 	}
-	.suggestion:hover { color: var(--accent); border-color: var(--accent); }
+	.suggestion:hover { color: var(--accent, #1b5e64); border-color: var(--accent, #1b5e64); }
 </style>

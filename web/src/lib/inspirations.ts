@@ -6,6 +6,10 @@ import { t } from '#lib/i18n.js';
 import { cleanSourceProject, sourceProjectNames } from '#lib/sourceProjects.js';
 import type { RecordModel } from 'pocketbase';
 import type { Crop, Inspiration, Project, Suggestion } from '#lib/types.js';
+import { IMAGE_EXT, newRowForm } from '#lib/shared/save.js';
+import { cleanTags } from '#lib/shared/tags.js';
+
+export { IMAGE_EXT, cleanTags };
 
 const PROD_API = 'https://moodboard-api.haroldpoi.dev';
 /** Host of the image bucket (Cloudflare R2). VITE_IMAGE_CDN overrides it; '' turns it off. */
@@ -17,23 +21,11 @@ export function cdnFor(pb: Pick<PocketBase, 'baseURL'>): string {
 	return pb.baseURL === PROD_API ? IMAGE_CDN : '';
 }
 
-export const IMAGE_EXT: Record<string, string> = {
-	'image/png': 'png',
-	'image/jpeg': 'jpg',
-	'image/webp': 'webp',
-	'image/gif': 'gif',
-	'image/avif': 'avif'
-};
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 
 export type NewFields = Partial<
 	Pick<Inspiration, 'project_id' | 'note' | 'tags' | 'level' | 'regions' | 'source_url' | 'source_title' | 'source_project' | 'image_url' | 'crop'>
 >;
-
-/** Trim, lowercase and dedupe tags; keep at most 30. */
-export function cleanTags(tags: string[] = []): string[] {
-	return [...new Set(tags.map((t) => t.trim().toLowerCase()).filter(Boolean))].slice(0, 30);
-}
 
 /** Throws a user-readable (Greek) message when the file cannot be stored. With `beforeCompress`, the
  *  size of a file that compressImage can shrink (not a GIF) is not checked: the limit applies to
@@ -416,16 +408,6 @@ export function imageUrl(
 	return pb.files.getURL({ id: r.id, collectionName: 'inspirations' }, r.image_path, { token });
 }
 
-function form(fields: Record<string, unknown>, file?: Blob): FormData {
-	const fd = new FormData();
-	for (const [k, v] of Object.entries(fields)) {
-		if (v === undefined) continue;
-		fd.append(k, v === null ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v));
-	}
-	if (file) fd.append('image', file, `image.${IMAGE_EXT[file.type]}`);
-	return fd;
-}
-
 /** A new record id, made in the browser (PocketBase's format: 15 chars a-z0-9). With it a card can
  *  show before its upload ends, under the id it will keep. */
 export function newId(): string {
@@ -445,7 +427,7 @@ export async function createInspiration(
 	checkImage(small);
 	try {
 		const rec = await pb.collection('inspirations').create(
-			form({ ...fields, source_project: cleanSourceProject(fields.source_project), user_id: userId, note: (fields.note ?? '').trim(), tags: cleanTags(fields.tags), regions: fields.regions ?? [] }, small)
+			newRowForm({ ...fields, source_project: cleanSourceProject(fields.source_project), user_id: userId }, small)
 		);
 		return toInspiration(rec);
 	} catch (e) {

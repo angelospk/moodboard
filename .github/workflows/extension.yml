@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'extension/**'
+      - 'web/src/lib/shared/**'
       - '.github/workflows/extension.yml'
   workflow_dispatch:
 
@@ -21,10 +22,17 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: extension/package-lock.json
+          cache-dependency-path: |
+            extension/package-lock.json
+            web/package-lock.json
 
       - name: Install
         working-directory: extension
+        run: npm ci
+
+      # The popup builds the web app's shared files (web/src/lib/shared): they resolve svelte from web/.
+      - name: Install web
+        working-directory: web
         run: npm ci
 
       - name: Build

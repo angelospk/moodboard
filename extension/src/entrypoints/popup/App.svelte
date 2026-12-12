@@ -4,15 +4,11 @@
 	import type { AuthRecord } from 'pocketbase';
 	import { msg, pb, ready } from '@/lib/pb';
 	import { clearPending, getPending, type CaptureResult, type PendingCapture } from '@/lib/pending';
-	import TagInput from '@/lib/TagInput.svelte';
+	import TagInput from '@shared/TagInput.svelte';
+	import ProjectPick from '@shared/ProjectPick.svelte';
+	import { IMAGE_EXT, editorHref, newRowForm, recentProject } from '@shared/save';
 	import { suggestLabels } from '@/lib/suggest';
-	import {
-		MIME_EXT,
-		normalizeMime,
-		type Level,
-		type LevelRow,
-		type Project,
-	} from '@/lib/types';
+	import { normalizeMime, type Level, type LevelRow, type Project } from '@/lib/types';
 
 	const WEB_URL = import.meta.env.WXT_WEB_URL;
 
@@ -39,6 +35,7 @@
 	let saving = $state(false);
 	let errorMessage = $state('');
 	let savedId = $state('');
+	let savedProject = $state('');
 
 	onMount(() => {
 		let unsubscribe = () => {};
@@ -147,22 +144,17 @@
 	/** The project the user worked in last: the newer of (project of the latest image, newest project),
 	 *  skipping archived ones. Empty when there is none. */
 	async function recentProjectId(rows: { id: string; created_at?: string; archived?: boolean }[]) {
-		const live = rows.filter((r) => !r.archived);
-		let best = live.reduce<(typeof live)[number] | null>(
-			(a, r) => (!a || (r.created_at ?? '') > (a.created_at ?? '') ? r : a),
-			null,
-		);
+		type Newest = { project_id?: string | null; created_at?: string };
+		let last: Newest | null = null;
 		try {
 			const page = await pb
 				.collection('inspirations')
 				.getList(1, 1, { sort: '-created_at', fields: 'project_id,created_at' });
-			const last = page.items[0];
-			const owner = live.find((r) => r.id === last?.project_id);
-			if (last && owner && (last.created_at ?? '') >= (best?.created_at ?? '')) best = owner;
+			last = (page.items[0] as Newest | undefined) ?? null;
 		} catch {
 			// no images yet or offline: the newest project stands
 		}
-		return best?.id ?? '';
+		return recentProject(rows, last);
 	}
 
 	async function signIn() {
@@ -226,32 +218,16 @@
 		return response.blob();
 	}
 
-	/** One multipart request uploads the image file and creates the row. */
-	function inspirationForm(blob: Blob, mime: string): FormData {
-		const form = new FormData();
-		form.append('user_id', pb.authStore.record!.id);
-		form.append('project_id', projectId);
-		form.append('image', blob, `image.${MIME_EXT[mime]}`);
-		form.append('source_url', pending?.sourceUrl ?? '');
-		form.append('source_title', pending?.sourceTitle ?? '');
-		// The image's own address (not the page), so it can be found again later. Screenshots have none.
-		if (/^https?:\/\//.test(pending?.imageUrl ?? '')) form.append('image_url', pending!.imageUrl!);
-		form.append('note', note.trim());
-		form.append('tags', JSON.stringify(tags));
-		form.append('level', level);
-		form.append('regions', '[]');
-		return form;
-	}
-
 	async function save() {
 		if (!user || !pending?.dataUrl) return;
 		errorMessage = '';
 		savedId = '';
+		savedProject = '';
 
 		const mime = normalizeMime(pending.mime).startsWith('image/')
 			? normalizeMime(pending.mime)
 			: normalizeMime((await dataUrlToBlob(pending.dataUrl)).type);
-		if (!MIME_EXT[mime]) {
+		if (!IMAGE_EXT[mime]) {
 			errorMessage = t('popup.unsupportedType');
 			return;
 		}
@@ -259,8 +235,23 @@
 		saving = true;
 		try {
 			const blob = await dataUrlToBlob(pending.dataUrl);
-			const record = await pb.collection('inspirations').create(inspirationForm(blob, mime));
+			const form = newRowForm(
+				{
+					user_id: pb.authStore.record!.id,
+					project_id: projectId || null,
+					note,
+					tags,
+					level: level || null,
+					source_url: pending.sourceUrl ?? null,
+					source_title: pending.sourceTitle ?? null,
+					image_url: pending.imageUrl ?? null,
+				},
+				blob,
+				mime,
+			);
+			const record = await pb.collection('inspirations').create(form);
 			savedId = record.id;
+			savedProject = record.project_id ?? '';
 			await clearPending();
 			pending = null;
 		} catch (error) {
@@ -294,6 +285,7 @@
 		});
 		errorMessage = '';
 		savedId = '';
+		savedProject = '';
 		creatingProject = false;
 		newProjectName = '';
 	}
@@ -352,7 +344,7 @@
 		{#if savedId}
 			<p class="success">
 				{t('popup.saved')}
-				<a href={`${WEB_URL}/i/${savedId}`} target="_blank" rel="noreferrer">{t('popup.open')}</a>
+				<a href={`${WEB_URL}${editorHref({ id: savedId, project_id: savedProject })}`} target="_blank" rel="noreferrer">{t('popup.open')}</a>
 			</p>
 			<button type="button" class="secondary" onclick={resetCapture}>{t('popup.again')}</button>
 		{:else if pending}
@@ -364,14 +356,11 @@
 				{#if pending.sourceTitle}<p class="muted ellipsis">{pending.sourceTitle}</p>{/if}
 
 				<div class="stack">
-					<label>Project
-						<select bind:value={projectId}>
-							<option value="">—</option>
-							{#each projects as project (project.id)}
-								<option value={project.id}>{project.name}</option>
-							{/each}
-						</select>
-					</label>
+					<ProjectPick
+						{projects}
+						bind:value={projectId}
+						labels={{ project: t('popup.project'), inbox: t('popup.inbox'), change: t('popup.change') }}
+					/>
 					{#if creatingProject}
 						<div class="row">
 							<input placeholder={t('popup.projectName')} bind:value={newProjectName} />
@@ -391,7 +380,12 @@
 
 					<div class="field">
 						<span class="field-label">Tags</span>
-						<TagInput bind:tags suggestions={tagSuggestions} placeholder={t('popup.tagsPlaceholder')} />
+						<TagInput
+								bind:tags
+								suggestions={tagSuggestions}
+								placeholder={t('popup.tagsPlaceholder')}
+								removeLabel={(tag) => t('tags.remove', { tag })}
+							/>
 					</div>
 
 					<label>{t('popup.level')}

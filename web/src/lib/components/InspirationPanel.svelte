@@ -6,14 +6,14 @@
 	import type { Level, Region, Suggestion } from '#lib/types.js';
 	import { levelLabel, levelStore } from '#lib/levels.svelte.js';
 	import { acceptSuggestion, copyInspiration, deleteInspiration, updateInspiration, type EditableFields } from '#lib/inspirations.js';
-	import TagInput from '#lib/components/TagInput.svelte';
+	import TagInput from '#lib/shared/TagInput.svelte';
 	import RegionEditor from '#lib/components/RegionEditor.svelte';
 	import RegionList from '#lib/components/RegionList.svelte';
 	import SmartSuggest from '#lib/components/SmartSuggest.svelte';
 	import SimilarImages from '#lib/components/SimilarImages.svelte';
 	import SourceProjectField from '#lib/components/SourceProjectField.svelte';
+	import ChatSearch from '#lib/components/ChatSearch.svelte';
 	import { tick, untrack } from 'svelte';
-	import { goto } from '$app/navigation';
 	import { Autosaver, type SaveState } from '#lib/autosave.js';
 	interface Props {
 		pb: PocketBase;
@@ -31,6 +31,8 @@
 		onsaved: (item: Inspiration) => void;
 		/** After a successful copy. */
 		oncopied: (projectName: string | null) => void;
+		/** After a move to another project (null = the Inbox) is stored. */
+		onmoved?: (projectId: string | null) => void;
 		/** After a successful delete. */
 		ondeleted: (id: string) => void;
 		onclose: () => void;
@@ -40,7 +42,7 @@
 		/** Open the image full screen (view and crop). Undefined hides the button. */
 		onexpand?: () => void;
 		/** Open another image in this panel (a similar image was pressed). */
-		onpick?: (id: string) => void;
+		onpick: (id: string) => void;
 		/** Already-loaded inspirations by id so SimilarImages skips extra fetches. */
 		known?: ReadonlyMap<string, Inspiration>;
 		/** Resolves an image URL from a known inspiration. */
@@ -57,6 +59,7 @@
 		focusNote = false,
 		onsaved,
 		oncopied,
+		onmoved,
 		ondeleted,
 		onclose,
 		onprev,
@@ -77,6 +80,8 @@
 	let regions = $state<Region[]>([]);
 	let suggestion = $state<Suggestion | null>(null);
 	let sourceProject = $state<string | null>(null);
+	let projectId = $state('');
+	let chatOpen = $state(false);
 	let active = $state<number | null>(null);
 
 	let status = $state<SaveState>('idle');
@@ -103,6 +108,7 @@
 		level = d.level !== undefined ? d.level : (it.level ?? null);
 		suggestion = d.suggestion !== undefined ? d.suggestion : (it.suggestion ?? null);
 		sourceProject = d.source_project !== undefined ? d.source_project : (it.source_project ?? null);
+		projectId = (d.project_id !== undefined ? d.project_id : it.project_id) ?? '';
 		regions = ((d.regions !== undefined ? d.regions : it.regions) ?? []).map((r) => ({ ...r }));
 	}
 
@@ -147,13 +153,11 @@
 		if (ok || confirm(t('panel.leaveConfirm'))) onclose();
 	}
 
-	async function openFull() {
-		if (busy) return;
-		const target = id;
-		busy = 'leave';
-		const ok = await saver.flush();
-		busy = '';
-		if (ok) await goto(`/i/${target}`);
+	/** Move to another project (or the Inbox) at once: the map may drop the card from view. */
+	function move(value: string) {
+		projectId = value;
+		change('project_id', value || null);
+		void saver.flush().then((ok) => ok && onmoved?.(value || null));
 	}
 
 	function setLevel(l: Level) {
@@ -339,6 +343,7 @@
 				bind:tags={() => tags, (v) => ((tags = v), change('tags', v))}
 				{suggestions}
 				placeholder={t('item.tagsPlaceholder')}
+				removeLabel={(tag) => t('tags.remove', { tag })}
 			/>
 		</div>
 
@@ -352,6 +357,23 @@
 				{/each}
 			</div>
 		</div>
+
+		<label class="field">
+			<span class="lbl">{t('common.project')}</span>
+			<select value={projectId} disabled={!!busy} onchange={(e) => move(e.currentTarget.value)}>
+				<option value="">{t('common.noProject')}</option>
+				{#each projects.filter((p) => !p.archived || p.id === projectId) as p (p.id)}<option value={p.id}>{p.name}</option>{/each}
+			</select>
+		</label>
+
+		{#if item.colors.length}
+			<div class="field">
+				<span class="lbl">{t('colors.title')}</span>
+				<div class="swatches">
+					{#each item.colors as c (c)}<span class="sw" style:background={c} title={c} role="img" aria-label={c}></span>{/each}
+				</div>
+			</div>
+		{/if}
 
 		<SmartSuggest
 			{pb}
@@ -400,13 +422,27 @@
 			</select>
 			<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5" /></svg>
 		</label>
-		<a class="btn ghost" href={`/i/${item.id}`} onclick={(e) => { e.preventDefault(); void openFull(); }}>{t('panel.fullPage')}</a>
+		<button type="button" class="btn ghost" onclick={() => (chatOpen = true)}>{t('chat.button')}</button>
 		<span class="grow"></span>
 		<button type="button" class="btn ghost danger" disabled={!!busy} onclick={remove}>
 			{busy === 'delete' ? t('item.deleting') : t('common.delete')}
 		</button>
 	</footer>
 </section>
+
+{#if chatOpen}
+	<ChatSearch
+		context={{
+			projectName: projects.find((p) => p.id === projectId)?.name ?? null,
+			levelName: levelLabel(level) || null,
+			tags,
+			note,
+			colors: item.colors,
+			sourceUrl: safeSource
+		}}
+		onclose={() => (chatOpen = false)}
+	/>
+{/if}
 
 <style>
 	.panel {
@@ -610,6 +646,25 @@
 		font-size: 15px;
 		line-height: 1.5;
 		color: var(--text);
+	}
+	.field select {
+		width: 100%;
+		border: 1px solid var(--line-strong);
+		background: var(--raised);
+		border-radius: var(--r-ctl);
+		padding: 9px 11px;
+		color: var(--text);
+	}
+	.swatches {
+		display: flex;
+		gap: 6px;
+		flex-wrap: wrap;
+	}
+	.sw {
+		width: 28px;
+		height: 28px;
+		border-radius: 6px;
+		border: 1px solid var(--line-strong);
 	}
 	textarea::placeholder {
 		color: var(--faint);

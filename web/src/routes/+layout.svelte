@@ -1,11 +1,15 @@
 <script lang="ts">
 	import favicon from '#lib/assets/favicon.svg';
-	import { invalidate } from '$app/navigation';
+	import { afterNavigate, invalidate } from '$app/navigation';
+	import { refreshLate } from '#lib/datacache.js';
 	import { navigating } from '$app/state';
 	import { t } from '#lib/i18n.js';
 	import { onMount } from 'svelte';
 	import type { LayoutProps } from './$types';
 	import '#lib/app.css';
+
+	// A newer server answer that came while a page was still loading refreshes it now (see datacache).
+	afterNavigate(() => refreshLate());
 
 	let { children, data }: LayoutProps = $props();
 

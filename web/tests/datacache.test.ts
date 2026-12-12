@@ -1,7 +1,7 @@
 // Page data cache (stale-while-revalidate): a page shows the last known data at once, and the
 // server answer replaces it when it comes.
 import { beforeEach, describe, expect, it } from 'vitest';
-import { clearCached, forceNextLoad, noteWrite, swrLoad, _reset } from '../src/lib/datacache';
+import { clearCached, forceNextLoad, noteWrite, refreshLate, swrLoad, _reset } from '../src/lib/datacache';
 
 class MemStorage {
 	m = new Map<string, string>();
@@ -304,3 +304,30 @@ describe('forced load that fails', () => {
 		expect(f.calls).toBe(1);
 	});
 });
+
+describe('refreshLate', () => {
+	it('asks again for a refresh SvelteKit dropped (the answer came while a navigation was loading), once', async () => {
+		store.setItem('mb:data:k', JSON.stringify({ a: 1 }));
+		let refreshed = 0;
+		expect(await swrLoad('k', source({ a: 2 }), () => refreshed++, now)).toEqual({ a: 1 });
+		await tick();
+		expect(refreshed).toBe(1);
+		// No load took the newer data (the invalidate was dropped): after the navigation, refresh again.
+		refreshLate();
+		expect(refreshed).toBe(2);
+		refreshLate();
+		expect(refreshed).toBe(2);
+	});
+
+	it('does nothing when a load already took the newer data', async () => {
+		store.setItem('mb:data:k', JSON.stringify({ a: 1 }));
+		let refreshed = 0;
+		const f = source({ a: 2 });
+		await swrLoad('k', f, () => refreshed++, now);
+		await tick();
+		expect(await swrLoad('k', f, () => refreshed++, now)).toEqual({ a: 2 });
+		refreshLate();
+		expect(refreshed).toBe(1);
+	});
+});
+

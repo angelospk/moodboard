@@ -66,11 +66,6 @@ async function cachedCall<T>(pb: PocketBase, key: string, load: () => Promise<T>
 	return p;
 }
 
-/** Drop cached semantic responses (used when the user explicitly refreshes). */
-export function clearSemanticCache(): void {
-	semCache.clear();
-}
-
 async function call<T>(pb: PocketBase, path: string, options: { method?: string; query?: Record<string, string> } = {}): Promise<T> {
 	try {
 		return await pb.send<T>(path, { requestKey: null, ...options });
@@ -120,14 +115,6 @@ export function knnSuggest(pb: PocketBase, id: string): Promise<KnnSuggestion> {
 		() => call<KnnSuggestion>(pb, `/api/mb/inspirations/${encodeURIComponent(id)}/knn-suggest`),
 		(r) => r.ready
 	);
-}
-
-/** The ids of images that show almost the same picture as `id`. */
-export async function duplicatesOf(pb: PocketBase, id: string): Promise<string[]> {
-	return cachedCall(pb, `dup:${id}`, async () => {
-		const out = await call<{ pairs: { a: string; b: string }[] }>(pb, '/api/mb/duplicates', { query: { id } });
-		return out.pairs.map((p) => (p.a === id ? p.b : p.a));
-	});
 }
 
 export interface EmbedStatus {
