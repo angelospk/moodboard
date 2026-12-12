@@ -50,7 +50,7 @@ func newFakeGemini(t *testing.T, reply string) *fakeGemini {
 		}
 		out, _ := json.Marshal(map[string]any{"candidates": []any{map[string]any{
 			"content": map[string]any{"parts": []any{map[string]any{"text": reply}}},
-		}}})
+		}}, "usageMetadata": map[string]any{"promptTokenCount": 1200, "candidatesTokenCount": 34, "totalTokenCount": 1234}})
 		_, _ = w.Write(out)
 	}))
 	t.Cleanup(f.srv.Close)

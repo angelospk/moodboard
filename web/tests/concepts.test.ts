@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+	canName,
 	clampK,
 	conceptChips,
 	conceptKeyOf,
@@ -7,6 +8,7 @@ import {
 	namingProgress,
 	renamed,
 	stableOrder,
+	REVIEW,
 	waitsForVectors,
 	type ConceptsAnswer
 } from '../src/lib/concepts';
@@ -71,16 +73,42 @@ describe('conceptView (the map zones of concept groups)', () => {
 		expect(n.why.get('a1')).toBe('λόγος');
 	});
 
-	it('marks the weak images and keeps the board order: groups, then best fit first', () => {
-		const v = conceptView(answer(true), items);
+	it('puts the weak images in one «Για έλεγχο» zone after the groups, and remembers their group', () => {
+		const v = conceptView(answer(true), items, 'Για έλεγχο');
 		expect([...v.weak]).toEqual(['a3']);
+		expect(v.zoneOf.get('a3')).toBe(REVIEW);
+		expect(v.label.get(REVIEW)).toBe('Για έλεγχο');
+		expect(v.provisional.has(REVIEW)).toBe(false);
+		// The group the image came from (the panel offers «Ταιριάζει» there), also for a strong image.
+		expect(v.groupOf.get('a3')).toBe('a1');
+		expect(v.groupOf.get('b2')).toBe('b1');
 		const order = items.map((i) => i.id).sort((x, y) => (v.rank.get(x) ?? 1e9) - (v.rank.get(y) ?? 1e9));
-		expect(order).toEqual(['a1', 'a2', 'a3', 'b1', 'b2', 'z']);
+		expect(order).toEqual(['a1', 'a2', 'b1', 'b2', 'a3', 'z']);
+	});
+
+	it('has no review zone when no image is weak', () => {
+		const a = answer(true);
+		a.groups[0].members = a.groups[0].members.filter((m) => !m.weak);
+		const v = conceptView(a, items, 'Για έλεγχο');
+		expect(v.label.has(REVIEW)).toBe(false);
+	});
+
+	it('a weak image does not give its tags to the provisional label', () => {
+		const a = answer(false);
+		a.groups[1].members.push({ id: 'w1', fit: 0.1, weak: true, pinned: false }, { id: 'w2', fit: 0.1, weak: true, pinned: false });
+		const v = conceptView(a, [...items, { id: 'w1', tags: ['σκάλα'] }, { id: 'w2', tags: ['σκάλα'] }]);
+		expect(v.label.get('b1')).toBe('μπάνιο');
 	});
 
 	it('counts the groups still waiting for a name', () => {
 		expect(conceptView(answer(false), items).unnamed).toBe(2);
 		expect(conceptView(answer(true), items).unnamed).toBe(1);
+	});
+
+	it('a group with only weak images is not waiting for a name (it shows no zone)', () => {
+		const a = answer(true);
+		a.groups[1].members = a.groups[1].members.map((m) => ({ ...m, weak: true }));
+		expect(conceptView(a, items).unnamed).toBe(0);
 	});
 
 	it('a group whose members have no tag gets no provisional label text', () => {
@@ -129,9 +157,18 @@ describe('conceptChips (the chip row in concept mode)', () => {
 	it('is one chip per group in group order, with its label and the images in view', () => {
 		const a = answer(true);
 		const v = conceptView(a, [{ id: 'b1', tags: ['ξύλο'] }]);
-		expect(conceptChips(a, v, new Set(['a1', 'a3', 'b1', 'b2']))).toEqual([
+		expect(conceptChips(a, v, new Set(['a1', 'a2', 'b1', 'b2']))).toEqual([
 			{ tag: 'a1', label: 'Πέτρα και θάλασσα', count: 2 },
 			{ tag: 'b1', label: 'ξύλο', count: 2 }
+		]);
+	});
+	it('ends with the review chip when a weak image is in view', () => {
+		const a = answer(true);
+		const v = conceptView(a, items, 'Για έλεγχο');
+		expect(conceptChips(a, v, new Set(['a1', 'a3', 'b1']))).toEqual([
+			{ tag: 'a1', label: 'Πέτρα και θάλασσα', count: 1 },
+			{ tag: 'b1', label: 'μπάνιο', count: 1 },
+			{ tag: REVIEW, label: 'Για έλεγχο', count: 1 }
 		]);
 	});
 	it('leaves out a group with no image in view', () => {
@@ -178,5 +215,19 @@ describe('waitsForVectors (ask again a little later)', () => {
 		expect(waitsForVectors({ ...answer(true), unplaced: ['z'], pending: [] })).toBe(true);
 		expect(waitsForVectors({ ...answer(true), unplaced: [], pending: ['a1'] })).toBe(true);
 		expect(waitsForVectors({ ...answer(true), unplaced: [] })).toBe(false);
+	});
+});
+
+describe('canName (the «Ονόμασε» button: naming runs only when the user asks)', () => {
+	it('is offered when the server can name and a group has no name', () => {
+		const a = answer(false);
+		expect(canName(a, conceptView(a, items))).toBe(true);
+	});
+	it('is not offered when every group has a name, or without AI', () => {
+		const named = answer(true);
+		named.groups[1].name = 'Μπάνια';
+		expect(canName(named, conceptView(named, items))).toBe(false);
+		const noAi = { ...answer(false), ai: false };
+		expect(canName(noAi, conceptView(noAi, items))).toBe(false);
 	});
 });

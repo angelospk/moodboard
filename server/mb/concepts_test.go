@@ -40,6 +40,7 @@ type conceptsAnswer struct {
 	Groups   []conceptGroup `json:"groups"`
 	Unplaced []string       `json:"unplaced"`
 	Pending  []string       `json:"pending"`
+	Tokens   int            `json:"tokens"`
 }
 
 type conceptsFixture struct {
@@ -263,9 +264,6 @@ func TestConceptsPinnedImageStaysWithItsAnchor(t *testing.T) {
 	if code, _ := fx.e.json("PATCH", "/api/collections/inspirations/records/"+redID, fx.tok, map[string]any{"group_with": bobImg}); code != 400 {
 		t.Fatalf("a pin to another user's image: %d", code)
 	}
-	if code, _ := fx.e.json("PATCH", "/api/collections/inspirations/records/"+redID, fx.tok, map[string]any{"group_with": redID}); code != 400 {
-		t.Fatalf("a pin to itself: %d", code)
-	}
 	// Clearing it lets the image find its own group again.
 	if code, out := fx.e.json("PATCH", "/api/collections/inspirations/records/"+redID, fx.tok, map[string]any{"group_with": ""}); code != 200 {
 		t.Fatalf("unpin: %d %s", code, out)
@@ -327,6 +325,10 @@ func TestConceptsNamesComeFromOneCallAndAreKept(t *testing.T) {
 	if code != 200 || !a.AI || fx.gem.count() != 1 {
 		t.Fatalf("one naming call: %d calls %d %s", code, fx.gem.count(), out)
 	}
+	// The cost of the job, as the model reported it.
+	if a.Tokens != 1234 {
+		t.Fatalf("tokens of the naming call: %d", a.Tokens)
+	}
 	names := []string{}
 	for _, g := range a.Groups {
 		names = append(names, g.Name)
@@ -349,9 +351,9 @@ func TestConceptsNamesComeFromOneCallAndAreKept(t *testing.T) {
 		t.Fatalf("Greek app asks for Greek names: %.400s", body)
 	}
 
-	// Asked again: the names are kept, no new call.
-	if _, a2, _ := fx.name(3, "el"); fx.gem.count() != 1 || a2.Groups[0].Name != a.Groups[0].Name {
-		t.Fatalf("second naming call: %d", fx.gem.count())
+	// Asked again: the names are kept, no new call, no cost.
+	if _, a2, _ := fx.name(3, "el"); fx.gem.count() != 1 || a2.Groups[0].Name != a.Groups[0].Name || a2.Tokens != 0 {
+		t.Fatalf("second naming call: %d calls, %d tokens", fx.gem.count(), a2.Tokens)
 	}
 	// GET shows the kept names.
 	_, g := fx.get(3)
@@ -505,5 +507,61 @@ func TestConceptsListImagesWaitingForANewVector(t *testing.T) {
 	fx.e.settle(fx.emb)
 	if _, a := fx.get(3); len(a.Pending) != 0 {
 		t.Fatalf("pending after the new vector: %v", a.Pending)
+	}
+}
+
+// «Δεν ταιριάζει»: the owner says an image does not belong to its group. It is kept with itself
+// (group_with = its own id): it stays a member of the nearest group, marked weak (the map shows it
+// under «Για έλεγχο»), last, and it no longer shapes the group (not its anchor, not its centre).
+func TestConceptsNotFitIsWeakAndShapesNothing(t *testing.T) {
+	fx := conceptsSetup(t, threeNames, 100)
+	_, before := fx.get(3)
+	var redGroup *conceptGroup
+	for gi := range before.Groups {
+		if fx.family[before.Groups[gi].Anchor] == "red" {
+			redGroup = &before.Groups[gi]
+		}
+	}
+	anchor := redGroup.Anchor
+	if code, out := fx.e.json("PATCH", "/api/collections/inspirations/records/"+anchor, fx.tok, map[string]any{"group_with": anchor}); code != 200 {
+		t.Fatalf("not fit (pin to itself): %d %s", code, out)
+	}
+	if code, a := fx.get(3); code != 200 || fx.gem.count() != 0 {
+		t.Fatalf("GET: %d, model calls %d", code, fx.gem.count())
+	} else {
+		g := groupOf(a, anchor)
+		if g == nil {
+			t.Fatalf("the image is still in a group: %+v", a.Groups)
+		}
+		if g.Anchor == anchor {
+			t.Fatalf("an image marked as not fitting is not the anchor: %+v", g)
+		}
+		last := g.Members[len(g.Members)-1]
+		if last.ID != anchor || !last.Weak || last.Pinned {
+			t.Fatalf("marked image: weak, not pinned, last: %+v", g.Members)
+		}
+		for _, m := range g.Members[:len(g.Members)-1] {
+			if m.Weak {
+				t.Fatalf("the other reds stay strong: %+v", g.Members)
+			}
+		}
+	}
+	// Naming sends no thumbnail of a weak image while the group has strong ones.
+	_, named, out := fx.name(3, "el")
+	if fx.gem.count() != 1 || len(named.Groups) != 3 {
+		t.Fatalf("naming: %d calls %s", fx.gem.count(), out)
+	}
+	if n := strings.Count(fx.gem.calls[0].body, `"inline_data"`); n != 9 {
+		t.Fatalf("3 strong images per group, got %d", n)
+	}
+	// Cleared: it is a normal member again.
+	if code, _ := fx.e.json("PATCH", "/api/collections/inspirations/records/"+anchor, fx.tok, map[string]any{"group_with": ""}); code != 200 {
+		t.Fatal("clear")
+	}
+	_, a := fx.get(3)
+	for _, m := range groupOf(a, anchor).Members {
+		if m.ID == anchor && m.Weak {
+			t.Fatalf("cleared image is weak: %+v", m)
+		}
 	}
 }
