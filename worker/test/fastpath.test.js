@@ -98,7 +98,7 @@ describe('a versioned URL (?v=) skips the origin on a warm cache', () => {
 		n.calls.length = 0;
 		const again = await run(URL1, n);
 		expect(again.text).toBe('RESIZED');
-		expect(again.res.headers.get('cache-control')).toBe(`private, max-age=${VERSIONED_TTL}`);
+		expect(again.res.headers.get('cache-control')).toBe(`private, max-age=${TTL}`);
 		expect(again.res.headers.get('x-cache')).toBe('HIT');
 		expect(n.calls).toHaveLength(0); // no /src, no bucket, no origin
 	});
@@ -155,28 +155,23 @@ describe('a versioned URL (?v=) skips the origin on a warm cache', () => {
 describe('stale versioned copies', () => {
 	const URL1 = `${FILE}?w=2048&v=${V1}`;
 
-	it('serves a stale copy once and deletes it when the origin names a new version (recropped)', async () => {
+	it('an old version past VERSIONED_TTL gets the current picture (recropped), never the old copy', async () => {
 		const n = net();
 		await run(URL1, n);
 		n.clock.t += (VERSIONED_TTL + 60) * 1000; // past VERSIONED_TTL, inside VERSIONED_STALE
 		n.state.src = () => resolved(V2, '', '');
-		n.calls.length = 0;
-		const stale = await run(URL1, n);
-		expect(stale.text).toBe('RESIZED');
-		expect(stale.res.headers.get('cache-control')).toBe('private, max-age=0');
-		expect(srcCalls(n)).toBe(1); // the background check
-		expect(n.calls.some((c) => c.url.startsWith(IMAGES))).toBe(false); // no render for a dead version
-		expect(n.deps.cache.m.size).toBe(0);
+		n.state.origin = () => resized('CURRENT');
+		const out = await run(URL1, n);
+		expect(out.text).toBe('CURRENT');
+		expect(out.res.headers.get('x-cache')).toBe('MISS');
 	});
 
-	it('serves a stale copy once and deletes it when the board went private', async () => {
+	it('answers 404 for a stale copy when the board went private', async () => {
 		const n = net();
 		await run(URL1, n);
 		n.clock.t += (VERSIONED_TTL + 60) * 1000;
 		n.state.src = () => new Response('{}', { status: 404 });
 		n.state.origin = () => new Response('{}', { status: 404 });
-		expect((await run(URL1, n)).text).toBe('RESIZED');
-		expect(n.deps.cache.m.size).toBe(0);
 		expect((await run(URL1, n)).res.status).toBe(404);
 	});
 
@@ -199,7 +194,7 @@ describe('stale versioned copies', () => {
 		n.calls.length = 0;
 		const next = await run(URL1, n);
 		expect(next.text).toBe('NEW');
-		expect(next.res.headers.get('cache-control')).toBe(`private, max-age=${VERSIONED_TTL}`);
+		expect(next.res.headers.get('cache-control')).toBe(`private, max-age=${TTL}`);
 		expect(n.calls).toHaveLength(0);
 	});
 });
@@ -301,29 +296,29 @@ describe('board resolver: one origin call per cold board', () => {
 		expect(n.calls.some((c) => c.url.startsWith(IMAGES))).toBe(false);
 	});
 
-	it('the stale check asks the per-image resolver, never the board answer kept at the edge', async () => {
+	it('a stale copy needs one board check, and its refresh reuses that answer', async () => {
 		const n = net();
 		await run(`${FILE}?w=2048&v=${V1}`, n);
 		n.clock.t += (VERSIONED_TTL + 1) * 1000;
 		n.calls.length = 0;
 		await run(`${FILE}?w=2048&v=${V1}`, n);
-		expect(n.calls.filter((c) => c.url.endsWith('/src')).map((c) => c.url)).toEqual([`${FILE}/src`]);
+		expect(n.calls.filter((c) => c.url.endsWith('/src')).map((c) => c.url)).toEqual([BOARD_SRC]);
 	});
 });
 
 describe('versioned copies stay fresh longer, and say where they came from', () => {
 	const URL1 = `${FILE}?w=2048&v=${V1}`;
 
-	it('MISS, then HIT with VERSIONED_TTL, then STALE past it; stored with VERSIONED_STALE', async () => {
+	it('MISS, then HIT (edge-fresh VERSIONED_TTL, browser TTL), then STALE past it; stored with VERSIONED_STALE', async () => {
 		const n = net();
 		const miss = await run(URL1, n);
 		expect(miss.res.headers.get('x-cache')).toBe('MISS');
-		expect(miss.res.headers.get('cache-control')).toBe(`private, max-age=${VERSIONED_TTL}`);
+		expect(miss.res.headers.get('cache-control')).toBe(`private, max-age=${TTL}`);
 		expect(n.deps.cache.m.get(`${FILE}?w=2048&ver=${V1}&f=avif`).headers.get('cache-control')).toBe(`public, max-age=${VERSIONED_STALE}`);
 		n.clock.t += 600_000; // 10 min: fresh for a versioned URL
 		const hit = await run(URL1, n);
 		expect(hit.res.headers.get('x-cache')).toBe('HIT');
-		expect(hit.res.headers.get('cache-control')).toBe(`private, max-age=${VERSIONED_TTL - 600}`);
+		expect(hit.res.headers.get('cache-control')).toBe(`private, max-age=${TTL}`); // browsers: at most TTL
 		n.clock.t += VERSIONED_TTL * 1000;
 		const stale = await run(URL1, n);
 		expect(stale.res.headers.get('x-cache')).toBe('STALE');

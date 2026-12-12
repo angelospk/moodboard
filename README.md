@@ -145,6 +145,11 @@ next request asks the backend itself. After a board is turned private, an edge l
 only to the requests that arrive during that one refresh (about a second), and only when a copy younger
 than 1 hour exists; measured on a temporary board: 200 at 61 s, 404 from 71 s. Older than 1 hour, the
 backend is asked first. A 404 is never cached.
+Image URLs from the board JSON carry `?v=<version>`; their edge copy stays fresh up to 1 hour, but a
+version is not a permission: before any cached image answers, the Worker confirms the board is still
+public (one `GET .../{project}/src` per board per 60 s per Cloudflare isolate). Private board, hidden
+image or a backend that cannot answer: no copy is served. So revocation takes at most 60 s, also for an
+old URL, and browsers keep any public image at most 60 s (2026-12-12).
 `server/warm-public.sh` (user timer `moodboard-warm.timer`, every 20 minutes) requests every public
 board and image so the copy near the backend stays under an hour old and a first visitor finds it warm.
 Everything else on that path passes through unchanged. The Worker is not CI-deployed:

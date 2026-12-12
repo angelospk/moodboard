@@ -45,8 +45,11 @@
 // Without ?v= (old URLs) the version is asked first, as before. When it cannot be confirmed (no secret,
 // error, timeout, an origin that sends none) the cache is neither read nor written.
 //
-// A ?v= copy is fresh for VERSIONED_TTL and may stand in until VERSIONED_STALE: its URL names one picture,
-// so an edit changes the URL, and the background check still deletes it when the board went private.
+// A ?v= copy is fresh at the edge for VERSIONED_TTL and may stand in until VERSIONED_STALE: its URL names
+// one picture, so an edit changes the URL. A version is not a permission: before any cached copy answers,
+// the board is confirmed public (the board resolver, at most once per TTL per isolate). A private board,
+// a hidden image or an origin that cannot answer gets no copy, so revocation takes at most TTL seconds,
+// also for an old URL. Browsers keep any copy at most TTL seconds.
 // A ?v= miss asks the origin once per board (GET .../{project}/src, the same secret), not once per image;
 // that answer serves the board's other images in this isolate for TTL seconds. The stale check always
 // asks the per-image route. Responses carry x-cache: HIT, STALE or MISS.
@@ -320,21 +323,27 @@ export async function handle(request, env, ctx, { fetch, cache, now = Date.now }
 	let where = hasValidVer ? undefined : await resolveKey(env, url.pathname, fetch);
 	const keyVer = hasValidVer ? reqVer : where?.ver;
 	const key = keyVer ? keyFor(keyVer) : null;
-	const hit = key ? await cache.match(key) : null;
+	let hit = key ? await cache.match(key) : null;
+	if (hit && hasValidVer) {
+		// A version names a picture, not a permission: confirm the board (one call per board per TTL in
+		// this isolate) before any copy answers. Unconfirmed (private, unknown, origin down): no copy.
+		where = await resolveViaBoard(env, url.pathname, fetch, cache, now);
+		if (!where) return fetch(toOrigin(originUrl, request));
+		if (where.ver !== keyVer) hit = null; // recropped: the current picture below, never this copy
+	}
 	if (hit) {
 		const age = ageOf(hit, now);
 		const type = hit.headers.get('content-type');
 		if (age < ttl) {
-			if (acceptsType(accept, type)) return forBrowser(hit.body, type, ttl - age, 'HIT');
+			if (acceptsType(accept, type)) return forBrowser(hit.body, type, Math.min(ttl - age, TTL), 'HIT');
 			return fetch(originUrl); // stored type is not decodable by this client: plain file
 		}
 		if (age < stale && unserved(hit) && acceptsType(accept, type)) {
 			const copy = hit.clone();
 			refresh(key, ctx, async () => {
 				await markServed(cache, key, copy);
-				// Ask the origin again (never the board answer kept here): the copy goes when the board went
-				// private or the picture changed.
-				const current = hasValidVer ? await resolveKey(env, url.pathname, fetch) : where;
+				// `where` was confirmed for this request (board check or the version call above).
+				const current = where;
 				if (!current || current.ver !== keyVer) return void (await cache.delete(key));
 				const out = await render(env, originUrl, target, accept, fetch, current);
 				if (out.gone) await cache.delete(key);
@@ -344,7 +353,7 @@ export async function handle(request, env, ctx, { fetch, cache, now = Date.now }
 		}
 	}
 
-	if (hasValidVer) where = await resolveViaBoard(env, url.pathname, fetch, cache, now);
+	if (hasValidVer && where === undefined) where = await resolveViaBoard(env, url.pathname, fetch, cache, now);
 	// Stored only under a version the origin confirmed: a stale or forged ?v= gets the current picture, unkept.
 	const storeKey = where && where.ver === keyVer ? key : null;
 	const inflightKey = `${storeKey ? storeKey.url : `${originUrl}|w=${target.width}|ver=${where?.ver ?? ''}`}|${format}`;
@@ -368,7 +377,7 @@ export async function handle(request, env, ctx, { fetch, cache, now = Date.now }
 	if (out.gone) return out.gone.clone(); // private or unknown: never cached, no retry
 	if (out.buf === null) return fetch(originUrl); // the resizer failed or type unusable: serve plain (stripped) file
 	if (storeKey) ctx.waitUntil(store(cache, storeKey, out.buf, out.type, now, stale));
-	return forBrowser(out.buf, out.type, storeKey ? ttl : TTL, 'MISS');
+	return forBrowser(out.buf, out.type, TTL, 'MISS');
 }
 
 /** Is this a copy worth storing: a 200 image the client can decode? */
