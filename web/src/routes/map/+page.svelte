@@ -20,6 +20,7 @@
 		createInspiration,
 		getInspiration,
 		listSourceProjectNames,
+		projectCounts,
 		deleteInspiration,
 		updateInspiration,
 		imageUrls,
@@ -191,8 +192,14 @@
 	const tagCounts = $derived(tagStats(filtered));
 	const colors = $derived(zoneColors(tagCounts.map((t) => t.tag)));
 
+	/** The server's image counts per project; asked again whenever the project menu opens, since rows
+	 *  of other projects change without reaching this map. */
+	let serverCounts = $derived(data.counts);
+	$effect(() => {
+		if (switcherOpen && data.positionsScope !== 'all') projectCounts(data.pb).then((c) => (serverCounts = c), () => {});
+	});
 	const options = $derived.by(() => {
-		const per = scopeCounts(data.positionsScope, data.counts, items);
+		const per = scopeCounts(data.positionsScope, serverCounts, items);
 		return [
 			{ id: 'all', name: t('common.allProjects'), count: Object.values(per).reduce((a, b) => a + b, 0) },
 			...data.projects
@@ -994,6 +1001,11 @@
 	/** Fold a change made elsewhere (another tab or device) into the board. Own saves come back too;
 	 *  applyEvent ignores those unless they are newer than what is shown. */
 	async function onLive(e: RecordSubscription<RecordModel>) {
+		// The map holds one project's rows: a row of another project is left out, unless it is shown
+		// (it moved away: the update hides it).
+		const scope = data.positionsScope;
+		const own = scope === 'all' || (e.record.project_id || 'none') === scope;
+		if (!own && !itemsById.has(e.record.id)) return;
 		// Apply first, then fetch a thumbnail: a delete that arrives meanwhile must not be undone.
 		const next = applyEvent(items, e);
 		if (next === items) return;
@@ -1001,7 +1013,8 @@
 		// The cached rows (and tags) are now old: the next page load asks the server.
 		forceNextLoad();
 		if (e.action === 'delete' && selectedId === e.record.id) select(null);
-		if (e.action === 'create' && !data.urls[e.record.image] && !liveUrls[e.record.image]) {
+		// A new row, or one that moved into this project: its image url is not known yet.
+		if (e.action !== 'delete' && !data.urls[e.record.image] && !liveUrls[e.record.image]) {
 			try {
 				const urls = await imageUrls(data.pb, [toInspiration(e.record)]);
 				liveUrls = { ...liveUrls, ...urls }; // read liveUrls after the await: parallel creates
