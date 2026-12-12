@@ -38,6 +38,8 @@ export interface ConceptsAnswer {
 	unplaced: string[];
 	/** Images grouped by the vector of an older crop; the new vector is on its way. */
 	pending?: string[];
+	/** Tokens the naming call used (only in its answer). */
+	tokens?: number;
 }
 
 export const K_MIN = 2;
@@ -74,25 +76,31 @@ export async function setGroupWith(pb: PocketBase, id: string, anchor: string): 
 	await pb.collection('inspirations').update(id, { group_with: anchor });
 }
 
+/** Zone key of «Για έλεγχο»: the images that fit their group only loosely. Not a group key. */
+export const REVIEW = '~review';
+
 export interface ConceptView {
-	/** Zone (group key) of each grouped image; images without a vector are not in it. */
+	/** Zone of each grouped image: its group key, or REVIEW when it fits loosely. Images without a vector are not in it. */
 	zoneOf: Map<string, string>;
+	/** The group of each member, weak ones too (the zone of a weak image is REVIEW). */
+	groupOf: Map<string, string>;
 	/** Label per zone: the name, or the most common tag of its images until it has one. */
 	label: Map<string, string>;
 	/** Zones whose label is only the provisional tag. */
 	provisional: Set<string>;
 	why: Map<string, string>;
 	weak: Set<string>;
-	/** Board order: group by group, best fit first. */
+	/** Board order: group by group, best fit first; the weak images (REVIEW) come last. */
 	rank: Map<string, number>;
-	/** Groups without a name. */
+	/** Groups without a name that have an image in a zone. */
 	unnamed: number;
 }
 
-export function conceptView(a: ConceptsAnswer, items: Pick<Inspiration, 'id' | 'tags'>[]): ConceptView {
+export function conceptView(a: ConceptsAnswer, items: Pick<Inspiration, 'id' | 'tags'>[], reviewLabel = ''): ConceptView {
 	const tagsOf = new Map(items.map((i) => [i.id, i.tags ?? []]));
 	const v: ConceptView = {
 		zoneOf: new Map(),
+		groupOf: new Map(),
 		label: new Map(),
 		provisional: new Set(),
 		why: new Map(),
@@ -101,12 +109,21 @@ export function conceptView(a: ConceptsAnswer, items: Pick<Inspiration, 'id' | '
 		unnamed: 0
 	};
 	let r = 0;
+	const weakIds: string[] = [];
 	for (const g of a.groups) {
 		const count = new Map<string, number>();
+		let strong = 0;
 		for (const m of g.members) {
+			v.groupOf.set(m.id, g.key);
+			if (m.weak) {
+				v.weak.add(m.id);
+				v.zoneOf.set(m.id, REVIEW);
+				weakIds.push(m.id);
+				continue;
+			}
+			strong++;
 			v.zoneOf.set(m.id, g.key);
 			v.rank.set(m.id, r++);
-			if (m.weak) v.weak.add(m.id);
 			for (const t of tagsOf.get(m.id) ?? []) count.set(t, (count.get(t) ?? 0) + 1);
 		}
 		if (g.name) {
@@ -114,24 +131,35 @@ export function conceptView(a: ConceptsAnswer, items: Pick<Inspiration, 'id' | '
 			v.why.set(g.key, g.why);
 			continue;
 		}
-		v.unnamed++;
+		if (strong) v.unnamed++;
 		v.provisional.add(g.key);
 		const top = [...count].sort((x, y) => y[1] - x[1] || x[0].localeCompare(y[0]))[0];
 		v.label.set(g.key, top?.[0] ?? '');
 	}
+	for (const id of weakIds) v.rank.set(id, r++);
+	if (weakIds.length) v.label.set(REVIEW, reviewLabel);
 	return v;
 }
 
-/** The chip row in concept mode: one chip per group with an image in view, in group order. */
+/** The server can name and a group in a zone still has no name: the «Ονόμασε ομάδες» button. */
+export function canName(a: ConceptsAnswer, v: ConceptView): boolean {
+	return a.ai && v.unnamed > 0;
+}
+
+/** The chip row in concept mode: one chip per group with an image in view, in group order, then
+ *  «Για έλεγχο» when weak images are in view. */
 export function conceptChips(
 	a: ConceptsAnswer,
 	v: ConceptView,
 	inView: Set<string>
 ): { tag: string; label: string; count: number }[] {
-	return a.groups.flatMap((g) => {
-		const count = g.members.reduce((n, m) => n + (inView.has(m.id) ? 1 : 0), 0);
+	const chips = a.groups.flatMap((g) => {
+		const count = g.members.reduce((n, m) => n + (!m.weak && inView.has(m.id) ? 1 : 0), 0);
 		return count ? [{ tag: g.key, label: v.label.get(g.key) ?? '', count }] : [];
 	});
+	const review = a.groups.reduce((n, g) => n + g.members.reduce((k, m) => k + (m.weak && inView.has(m.id) ? 1 : 0), 0), 0);
+	if (review) chips.push({ tag: REVIEW, label: v.label.get(REVIEW) ?? '', count: review });
+	return chips;
 }
 
 /** Keys of `next` in a stable order: the ones seen before keep their place; a new key takes the

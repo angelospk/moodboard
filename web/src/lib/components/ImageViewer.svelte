@@ -42,12 +42,15 @@
 		neighbors?: string[];
 		/** The image's note: hidden by default (the picture comes first), one click shows it. */
 		note?: string;
-		/** Images of the same project that look alike (thumbnail urls), shown as a strip under the image. */
-		similar?: { id: string; src: string }[];
+		/** Images of the same project that look alike (thumbnail urls), shown as a strip under the image.
+		 *  null = not asked yet: a button asks (onasksimilar). */
+		similar?: { id: string; src: string }[] | null;
+		/** The «Παρόμοιες» button was pressed. */
+		onasksimilar?: () => void;
 		/** Show a similar image in the viewer. Undefined hides the strip. */
 		onsimilar?: (id: string) => void;
 	}
-	let { src, gif = false, alt = '', sourceUrl = null, crop, regions = [], oncrop, onedit, onclose, onprev, onnext, tags = [], tag = null, position, ontag, neighbors = [], note = '', similar = [], onsimilar }: Props = $props();
+	let { src, gif = false, alt = '', sourceUrl = null, crop, regions = [], oncrop, onedit, onclose, onprev, onnext, tags = [], tag = null, position, ontag, neighbors = [], note = '', similar = null, onasksimilar, onsimilar }: Props = $props();
 	const showTags = $derived(!!ontag && tags.length > 0);
 
 	// The image fades in when it has loaded. Until then the 480 px thumbnail (already in the browser from
@@ -678,7 +681,9 @@
 				<button type="button" class="tool primary" onclick={save}>{t('common.save')} <span class="kbd">↵</span></button>
 			</div>
 		{:else if src}
-			{#if onsimilar && similar.length}
+			{#if onsimilar && similar === null}
+				<button type="button" class="tool" onclick={onasksimilar}>{t('viewer.similar')}</button>
+			{:else if onsimilar && similar?.length}
 				<nav class="similar" aria-label={t('similar.title')}>
 					<span class="slabel">{t('viewer.similar')}</span>
 					{#each similar as s (s.id)}
@@ -687,6 +692,8 @@
 						</button>
 					{/each}
 				</nav>
+			{:else if onsimilar && similar}
+				<p class="hint">{t('similar.none')}</p>
 			{:else}
 				<p class="hint" class:gone={hintSeen}>{t('viewer.zoomHint')}</p>
 			{/if}

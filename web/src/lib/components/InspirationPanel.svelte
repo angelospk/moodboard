@@ -48,6 +48,8 @@
 		known?: ReadonlyMap<string, Inspiration>;
 		/** Resolves an image URL from a known inspiration. */
 		urlOf?: (i: Inspiration) => string | null;
+		/** Concept map only: the image's group (or «Για έλεγχο») and the two ways to move it. */
+		concept?: { label: string; review: boolean; groupLabel: string; onnotfit: () => void; onfit: () => void };
 	}
 	let {
 		pb,
@@ -68,7 +70,8 @@
 		onexpand,
 		onpick,
 		known,
-		urlOf
+		urlOf,
+		concept
 	}: Props = $props();
 
 	// Local editable copies. A change of `item` with the same id only refreshes fields the user has
@@ -83,6 +86,8 @@
 	let sourceProject = $state<string | null>(null);
 	let projectId = $state('');
 	let chatOpen = $state(false);
+	// The AI parts (suggestions, similar images, chat) show and run only after the user asks.
+	let aiOpen = $state(false);
 	let active = $state<number | null>(null);
 
 	let status = $state<SaveState>('idle');
@@ -396,6 +401,20 @@
 			</select>
 		</label>
 
+		{#if concept}
+			<div class="field">
+				<span class="lbl">{t('concepts.group')}</span>
+				<div class="grp">
+					<span>{concept.label}</span>
+					{#if !concept.review}
+						<button type="button" class="btn ghost" onclick={concept.onnotfit}>{t('concepts.notFit')}</button>
+					{:else if concept.groupLabel}
+						<button type="button" class="btn ghost" onclick={concept.onfit}>{t('concepts.fitsIn', { name: concept.groupLabel })}</button>
+					{/if}
+				</div>
+			</div>
+		{/if}
+
 		{#if item.colors.length}
 			<div class="field">
 				<span class="lbl">{t('colors.title')}</span>
@@ -405,23 +424,27 @@
 			</div>
 		{/if}
 
-		<SmartSuggest
-			{pb}
-			id={item.id}
-			{tags}
-			{level}
-			onaddtag={(tg) => {
-				if (tags.includes(tg)) return;
-				tags = [...tags, tg];
-				change('tags', tags);
-			}}
-			onsetlevel={(l) => {
-				level = l;
-				change('level', l);
-			}}
-		/>
+		{#if aiOpen}
+			<SmartSuggest
+				{pb}
+				id={item.id}
+				{tags}
+				{level}
+				onaddtag={(tg) => {
+					if (tags.includes(tg)) return;
+					tags = [...tags, tg];
+					change('tags', tags);
+				}}
+				onsetlevel={(l) => {
+					level = l;
+					change('level', l);
+				}}
+			/>
 
-		<SimilarImages {pb} id={item.id} {onpick} {known} {urlOf} />
+			<SimilarImages {pb} id={item.id} {onpick} {known} {urlOf} />
+
+			<button type="button" class="btn ghost chatbtn" onclick={() => (chatOpen = true)}>{t('chat.button')}</button>
+		{/if}
 
 		<SourceProjectField
 			value={sourceProject}
@@ -452,7 +475,7 @@
 			</select>
 			<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5" /></svg>
 		</label>
-		<button type="button" class="btn ghost" onclick={() => (chatOpen = true)}>{t('chat.button')}</button>
+		<button type="button" class="btn ghost" aria-expanded={aiOpen} onclick={() => (aiOpen = !aiOpen)}>{t('ai.help')}</button>
 		<span class="grow"></span>
 		<button type="button" class="btn ghost danger" disabled={!!busy} onclick={remove}>
 			{busy === 'delete' ? t('item.deleting') : t('common.delete')}
@@ -489,6 +512,16 @@
 		line-height: 1.45;
 		scrollbar-width: thin;
 		scrollbar-color: var(--line-strong) transparent;
+	}
+
+	.grp {
+		display: flex;
+		align-items: center;
+		flex-wrap: wrap;
+		gap: 4px 8px;
+	}
+	.chatbtn {
+		align-self: flex-start;
 	}
 
 	header,

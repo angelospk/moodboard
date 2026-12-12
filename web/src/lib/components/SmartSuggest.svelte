@@ -22,6 +22,8 @@
 	}
 	let { pb, id, tags, level, onaddtag, onsetlevel }: Props = $props();
 
+	const MAX_TAGS = 3;
+
 	let knn = $state<{ level: string | null; tags: string[] } | null>(null);
 	let ai = $state<{ level: string | null; tags: string[] } | null>(null);
 	let aiState = $state<'idle' | 'busy' | 'none' | 'limit' | 'failed' | 'off'>('idle');
@@ -46,7 +48,7 @@
 		if (!s) return { level: null, tags: [] as string[] };
 		return {
 			level: s.level && s.level !== level && levelLabel(s.level) ? s.level : null,
-			tags: s.tags.filter((x) => !tags.includes(x))
+			tags: s.tags.filter((x) => !tags.includes(x)).slice(0, MAX_TAGS) // a few good ideas, not a list
 		};
 	}
 	const knnLeft = $derived(rest(knn));

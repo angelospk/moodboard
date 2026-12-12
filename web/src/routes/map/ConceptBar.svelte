@@ -15,6 +15,12 @@
 		status: ConceptStatus;
 		groups: number;
 		unplaced: number;
+		/** Groups in a zone that still have no name. */
+		unnamed: number;
+		/** Naming is possible: the model is only called when the user presses the button. */
+		canName: boolean;
+		/** Tokens the last naming call used. */
+		tokens: number | null;
 		/** Share of the naming bar, 0..1. */
 		progress: number;
 		/** Screen px covered on the right (panel). */
@@ -22,9 +28,10 @@
 		/** Another bar sits at the top centre: move down on a narrow screen. */
 		low: boolean;
 		oncommit: (k: number) => void;
+		onname: () => void;
 		onclose: () => void;
 	}
-	let { k, min, max, status, groups, unplaced, progress, inset, low, oncommit, onclose }: Props = $props();
+	let { k, min, max, status, groups, unplaced, unnamed, canName, tokens, progress, inset, low, oncommit, onname, onclose }: Props = $props();
 
 	// The slider shows its value while it moves; the groups change once it is let go.
 	let shown = $state(0);
@@ -66,7 +73,7 @@
 		{:else if status === 'loading'}
 			<span class="dot" aria-hidden="true"></span>{t('concepts.loading')}
 		{:else if status === 'named'}
-			<Icon name="check" size={14} />{t('concepts.named')}
+			<Icon name="check" size={14} />{tokens ? t('concepts.namedCost', { n: tokens.toLocaleString() }) : t('concepts.named')}
 		{:else if status === 'few'}
 			{t('concepts.few')}
 		{:else if status === 'error'}
@@ -75,6 +82,9 @@
 			{t('concepts.ready', { n: groups })}{#if unplaced}<span class="soft">&nbsp;· {t('concepts.unplaced', { n: unplaced })}</span>{/if}
 		{/if}
 	</span>
+	{#if status === 'ready' && canName}
+		<button type="button" class="cname" onclick={onname}>{t('concepts.name', { n: unnamed })}</button>
+	{/if}
 	<button type="button" class="cx" aria-label={t('concepts.close')} title={t('concepts.close')} onclick={onclose}><Icon name="x" size={14} /></button>
 	{#if status === 'naming'}
 		<div
@@ -207,6 +217,19 @@
 			opacity: 0.25;
 			transform: scale(0.7);
 		}
+	}
+	.cname {
+		height: 28px;
+		padding: 0 12px;
+		border: 0;
+		border-radius: var(--r-pill);
+		background: var(--accent);
+		color: var(--on-accent);
+		font: 600 13px/1 var(--font-sans);
+		cursor: pointer;
+	}
+	.cname:hover {
+		filter: brightness(1.08);
 	}
 	.cx {
 		display: grid;

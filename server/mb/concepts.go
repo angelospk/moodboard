@@ -24,7 +24,8 @@ import (
 // Concept groups: the images of a project grouped by how they look (their vectors). The library
 // shares one style, so the vectors are centred first (the mean is removed), then clustered with
 // k-means. GET computes the groups from the stored vectors (no model call). POST /name names the
-// groups that have no name yet with one model call and keeps the names.
+// groups that have no name yet with one model call and keeps the names; its answer carries the
+// tokens of that call. An image pinned to itself («Δεν ταιριάζει») stays in its group as a weak member.
 
 const (
 	conceptMinImages = 6
@@ -63,20 +64,19 @@ type conceptsAnswer struct {
 	Unplaced []string       `json:"unplaced"`
 	// Images grouped by a vector of an older view (the crop changed); a new vector is on its way.
 	Pending []string `json:"pending"`
+	// Tokens the model reported for the naming call of this answer; 0 when no call was made.
+	Tokens int `json:"tokens,omitempty"`
 }
 
 func bindConcepts(app core.App) {
-	// group_with is empty, or the id of another image of the same user.
+	// group_with is empty, the id of another image of the same user, or the image's own id.
 	app.OnRecordValidate("inspirations").BindFunc(func(e *core.RecordEvent) error {
 		gw := e.Record.GetString("group_with")
-		if gw != "" && gw != e.Record.Original().GetString("group_with") {
-			bad := validation.Errors{"group_with": validation.NewError("invalid_group_with", "group_with must be empty or the id of another of your images.")}
-			if gw == e.Record.Id {
-				return bad
-			}
+		// Its own id means «Δεν ταιριάζει»: the image does not fit its group.
+		if gw != "" && gw != e.Record.Original().GetString("group_with") && gw != e.Record.Id {
 			t, err := e.App.FindRecordById("inspirations", gw)
 			if err != nil || t.GetString("user_id") != e.Record.GetString("user_id") {
-				return bad
+				return validation.Errors{"group_with": validation.NewError("invalid_group_with", "group_with must be empty, its own id, or the id of another of your images.")}
 			}
 		}
 		return e.Next()
@@ -225,7 +225,7 @@ func computeConcepts(app core.App, user *core.Record, project string, k int, ai 
 		}
 		base := mem[:0:0]
 		for _, i := range mem {
-			if !pinned[i] {
+			if !pinned[i] && pin[ids[i]] != ids[i] {
 				base = append(base, i)
 			}
 		}
@@ -243,7 +243,8 @@ func computeConcepts(app core.App, user *core.Record, project string, k int, ai 
 		best := math.Inf(-1)
 		for _, i := range mem {
 			fit := dot(z[i], c)
-			g.Members = append(g.Members, conceptMember{ID: ids[i], Fit: fit, Pinned: pinned[i], Weak: !pinned[i] && fit < conceptWeakFit})
+			out := pin[ids[i]] == ids[i] // «Δεν ταιριάζει»
+			g.Members = append(g.Members, conceptMember{ID: ids[i], Fit: fit, Pinned: pinned[i], Weak: out || (!pinned[i] && fit < conceptWeakFit)})
 			isCore := false
 			for _, ci := range base {
 				if ci == i {
@@ -256,6 +257,9 @@ func computeConcepts(app core.App, user *core.Record, project string, k int, ai 
 			}
 		}
 		sort.Slice(g.Members, func(x, y int) bool {
+			if g.Members[x].Weak != g.Members[y].Weak {
+				return !g.Members[x].Weak
+			}
 			if g.Members[x].Fit != g.Members[y].Fit {
 				return g.Members[x].Fit > g.Members[y].Fit
 			}
@@ -543,6 +547,7 @@ func handleConceptsName(e *core.RequestEvent) error {
 	// Per group up to conceptThumbs thumbnails, best fit first. A group with no readable image stays unnamed.
 	var parts []any
 	var named []int
+	sent := 0 // thumbnails sent
 	for _, gi := range todo {
 		var imgs []any
 		for _, m := range a.Groups[gi].Members {
@@ -566,6 +571,7 @@ func handleConceptsName(e *core.RequestEvent) error {
 			continue
 		}
 		named = append(named, gi)
+		sent += len(imgs)
 		parts = append(parts, map[string]any{"text": fmt.Sprintf("Group %d:", len(named))})
 		parts = append(parts, imgs...)
 	}
@@ -587,11 +593,12 @@ func handleConceptsName(e *core.RequestEvent) error {
 	if !l.take(e.Auth.Id) {
 		return e.Error(http.StatusTooManyRequests, "daily limit reached", nil)
 	}
-	text, err := l.generateConceptNames(parts)
+	text, tokens, err := l.generateConceptNames(parts)
 	if err != nil {
 		e.App.Logger().Warn("concept naming failed", "error", err.Error())
 		return e.Error(http.StatusBadGateway, "model failed", nil)
 	}
+	e.App.Logger().Info("concept naming", "tokens", tokens, "groups", len(named), "images", sent)
 	names, err := parseConceptNames(text, len(named))
 	if err != nil {
 		e.App.Logger().Warn("concept naming rejected", "error", err.Error())
@@ -625,6 +632,7 @@ func handleConceptsName(e *core.RequestEvent) error {
 	if err != nil {
 		return e.InternalServerError("", err)
 	}
+	a.Tokens = tokens
 	return e.JSON(http.StatusOK, a)
 }
 
@@ -651,8 +659,9 @@ func conceptsPrompt(r *http.Request, n int, used []string) string {
 	return s + `Απάντησε με JSON array με ένα στοιχείο για κάθε ομάδα: [{"group":1,"name":"...","why":"..."}].`
 }
 
-// generateConceptNames sends one user turn and returns the text of the answer.
-func (l *Labeler) generateConceptNames(parts []any) (string, error) {
+// generateConceptNames sends one user turn and returns the text of the answer and the tokens the
+// model reports for the call.
+func (l *Labeler) generateConceptNames(parts []any) (string, int, error) {
 	body, _ := json.Marshal(map[string]any{
 		"contents": []any{map[string]any{"parts": parts}},
 		"generationConfig": map[string]any{
@@ -665,7 +674,7 @@ func (l *Labeler) generateConceptNames(parts []any) (string, error) {
 	url := strings.TrimRight(l.cfg.BaseURL, "/") + "/v1beta/models/" + l.cfg.Model + ":generateContent"
 	out, err := geminiPostRetry(l.client, l.cfg.Key, url, body, l.cfg.RetryDelay)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	var resp struct {
 		Candidates []struct {
@@ -675,11 +684,14 @@ func (l *Labeler) generateConceptNames(parts []any) (string, error) {
 				} `json:"parts"`
 			} `json:"content"`
 		} `json:"candidates"`
+		UsageMetadata struct {
+			TotalTokenCount int `json:"totalTokenCount"`
+		} `json:"usageMetadata"`
 	}
 	if err := json.Unmarshal(out, &resp); err != nil || len(resp.Candidates) == 0 || len(resp.Candidates[0].Content.Parts) == 0 {
-		return "", errors.New("no candidate in the answer")
+		return "", 0, errors.New("no candidate in the answer")
 	}
-	return resp.Candidates[0].Content.Parts[0].Text, nil
+	return resp.Candidates[0].Content.Parts[0].Text, resp.UsageMetadata.TotalTokenCount, nil
 }
 
 type conceptName struct{ Name, Why string }

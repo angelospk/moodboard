@@ -22,8 +22,8 @@
 	let { pb, id, onpick, known, urlOf }: Props = $props();
 	const enabled = $derived(smart.embed);
 
-	/** At most this many: the server already keeps only images that stand out from the rest. */
-	const LIMIT = 8;
+	/** At most this many: a few close images, not a gallery. */
+	const LIMIT = 3;
 
 	let scope = $state<'project' | 'all'>('project');
 	let phase = $state<'loading' | 'ready' | 'hidden'>('loading');
@@ -46,7 +46,7 @@
 			try {
 				const r = await similarTo(pb, imageId, s, LIMIT);
 				if (mine !== latest) return;
-				// Nothing alike (or no vector yet): no section at all, unless other projects have some.
+				// No vector yet: no section. Nothing alike: the section says so, and other projects may have some.
 				let other = false;
 				if (r.ready && !r.results.length && s === 'project') {
 					if (r.has_other !== undefined) {
@@ -81,7 +81,7 @@
 				}
 				if (mine !== latest) return;
 				[items, urls, elsewhere] = [rows, u, other];
-				phase = rows.length || other ? 'ready' : 'hidden';
+				phase = r.ready || rows.length || other ? 'ready' : 'hidden';
 			} catch {
 				if (mine === latest) phase = 'hidden';
 			}
@@ -100,7 +100,7 @@
 		</div>
 
 		{#if items.length === 0}
-			<p class="msg">{t('similar.onlyElsewhere')}</p>
+			<p class="msg">{elsewhere ? t('similar.onlyElsewhere') : t('similar.none')}</p>
 		{:else}
 			<!-- Old results while the new ones load: no clicks, no keys. -->
 			<ul class="strip" inert={phase === 'loading'}>

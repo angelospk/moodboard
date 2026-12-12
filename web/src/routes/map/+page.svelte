@@ -38,6 +38,7 @@
 	import Dock from './Dock.svelte';
 	import ConceptBar, { type ConceptStatus } from './ConceptBar.svelte';
 	import {
+		canName,
 		clampK,
 		conceptView,
 		conceptChips,
@@ -51,6 +52,7 @@
 		waitsForVectors,
 		namingProgress,
 		renamed,
+		REVIEW,
 		saveConceptPrefs,
 		setGroupWith,
 		type ConceptsAnswer
@@ -242,14 +244,14 @@
 	let prevLabels: Map<string, string> | null = null;
 	let conceptRun = 0;
 	let freshTimer: ReturnType<typeof setTimeout> | undefined;
-	let namedTimer: ReturnType<typeof setTimeout> | undefined;
+	let conceptTokens = $state<number | null>(null);
 	// Images still without a vector (just uploaded): ask again a few times while they are embedded.
 	let unplacedTimer: ReturnType<typeof setTimeout> | undefined;
 	let unplacedTries = 0;
 
 	/** Groups need about two images each; the slider stops there. */
 	const conceptMax = $derived(clampK(K_MAX, inProject.length));
-	const cview = $derived(conceptsOn && canConcepts && concepts?.enabled ? conceptView(concepts, items) : null);
+	const cview = $derived(conceptsOn && canConcepts && concepts?.enabled ? conceptView(concepts, items, t('concepts.review')) : null);
 	/** Concept zones: grouped images in group order, best fit first; the rest float after them. */
 	const boardItems = $derived(
 		cview ? [...filtered].sort((a, b) => (cview.rank.get(a.id) ?? 1e9) - (cview.rank.get(b.id) ?? 1e9)) : filtered
@@ -259,7 +261,8 @@
 	/** Zones keep their place when a group grows or shrinks (a move, a new image). */
 	let zoneOrder = $state.raw<string[]>([]);
 	let zoneMembers = new Map<string, string[]>();
-	const zoneRank = $derived(cview ? new Map(zoneOrder.map((k, i) => [k, i])) : null);
+	// «Για έλεγχο» is no group of the server: it always comes last.
+	const zoneRank = $derived(cview ? new Map([...zoneOrder, REVIEW].map((k, i) => [k, i])) : null);
 	/** The chip row: tags, or the concept groups in concept mode. A chip highlights its zone. */
 	const chips = $derived(
 		cview && concepts ? conceptChips(concepts, cview, new Set(filtered.map((i) => i.id))) : tagCounts
@@ -297,7 +300,7 @@
 		const next = a.groups.map((g) => ({ key: g.key, ids: g.members.map((m) => m.id) }));
 		zoneOrder = stableOrder(zoneOrder, zoneMembers, next);
 		zoneMembers = new Map(next.map((g) => [g.key, g.ids]));
-		const v = conceptView(a, items);
+		const v = conceptView(a, items, t('concepts.review'));
 		const changed = renamed(prevLabels, v.label);
 		prevLabels = v.label;
 		if (changed.size) {
@@ -307,7 +310,7 @@
 		}
 	}
 
-	/** Load the groups (instant), then name the ones without a name (one model call). */
+	/** Load the groups (instant, no model call). Names come only when the user asks: nameGroups. */
 	async function loadConcepts() {
 		const run = ++conceptRun;
 		if (!conceptKey) return; // the mode was closed meanwhile
@@ -323,40 +326,47 @@
 				return;
 			}
 			applyConcepts(a);
-			if (!a.groups.length) {
-				conceptStatus = 'few';
-				return;
-			}
-			if (!a.ai || a.groups.every((g) => g.name)) {
-				conceptStatus = 'ready';
-				return;
-			}
-			conceptStatus = 'naming';
-			namingSince = performance.now();
-			const named = await nameConcepts(data.pb, scope, k);
+			conceptStatus = a.groups.length ? 'ready' : 'few';
+		} catch {
+			if (run !== conceptRun) return;
+			conceptStatus = concepts?.groups.length ? 'ready' : 'error';
+		} finally {
+			if (run === conceptRun) retryForVectors(run);
+		}
+	}
+
+	function retryForVectors(run: number) {
+		clearTimeout(unplacedTimer);
+		if (concepts && waitsForVectors(concepts) && unplacedTries < 6)
+			unplacedTimer = setTimeout(() => {
+				if (run !== conceptRun) return;
+				unplacedTries++;
+				void loadConcepts();
+			}, 8000);
+	}
+
+	/** The «Ονόμασε ομάδες» button: one model call that names the groups without a name. */
+	async function nameGroups() {
+		if (conceptStatus === 'naming' || !conceptKey) return;
+		const run = conceptRun; // a later load or close makes this answer stale
+		const scope = project === 'all' ? '' : project;
+		conceptStatus = 'naming';
+		namingSince = performance.now();
+		clearTimeout(unplacedTimer); // a reload now would drop the answer
+		try {
+			const named = await nameConcepts(data.pb, scope, clampK(conceptK, inProject.length));
 			if (run !== conceptRun) return;
 			applyConcepts(named);
+			conceptTokens = named.tokens ?? null;
 			conceptStatus = 'named';
-			clearTimeout(namedTimer);
-			namedTimer = setTimeout(() => {
-				if (run === conceptRun) conceptStatus = 'ready';
-			}, 2600);
 		} catch (e) {
 			if (run !== conceptRun) return;
-			const naming = conceptStatus === 'naming';
 			conceptStatus = concepts?.groups.length ? 'ready' : 'error';
-			if (naming)
-				toast({ text: e instanceof SmartSearchError && e.kind === 'limit' ? t('concepts.limit') : t('concepts.nameFailed'), tone: 'error' }, 6000);
+			toast({ text: e instanceof SmartSearchError && e.kind === 'limit' ? t('concepts.limit') : t('concepts.nameFailed'), tone: 'error' }, 6000);
 		} finally {
 			if (run === conceptRun) {
 				namingSince = null;
-				clearTimeout(unplacedTimer);
-				if (concepts && waitsForVectors(concepts) && unplacedTries < 6)
-					unplacedTimer = setTimeout(() => {
-						if (run !== conceptRun) return;
-						unplacedTries++;
-						void loadConcepts();
-					}, 8000);
+				retryForVectors(run);
 			}
 		}
 	}
@@ -366,7 +376,6 @@
 	$effect(() => () => {
 		left = true;
 		clearTimeout(unplacedTimer);
-		clearTimeout(namedTimer);
 		conceptRun++;
 	});
 
@@ -399,8 +408,52 @@
 		untrack(() => void loadConcepts());
 	});
 
-	/** A card dropped on another concept zone stays with that group (by its anchor image). */
+	/** «Δεν ταιριάζει»: the image pins itself (a group of one), so it moves to «Για έλεγχο». */
+	async function markNotFit(item: Inspiration, from: From = {}) {
+		if (cview?.zoneOf.get(item.id) === REVIEW) {
+			board?.restore(item.id, from);
+			return;
+		}
+		if (uploading.has(item.id)) {
+			board?.restore(item.id, from);
+			toast(t('map.stillUploading'));
+			return;
+		}
+		const prev = item.group_with ?? '';
+		board?.restore(item.id, {});
+		if (concepts)
+			applyConcepts({
+				...concepts,
+				groups: concepts.groups.map((x) => ({ ...x, members: x.members.map((m) => (m.id === item.id ? { ...m, weak: true } : m)) }))
+			});
+		const now = () => items.find((i) => i.id === item.id) ?? item; // keep edits made meanwhile
+		try {
+			await setGroupWith(data.pb, item.id, item.id);
+			setItem({ ...now(), group_with: item.id });
+			toast(
+				{
+					text: t('concepts.notFitDone'),
+					action: {
+						label: t('map.undo'),
+						run: () =>
+							void setGroupWith(data.pb, item.id, prev).then(
+								() => setItem({ ...now(), group_with: prev }),
+								() => toast({ text: t('concepts.moveFailed'), tone: 'error' }, 6000)
+							)
+					}
+				},
+				5000
+			);
+		} catch {
+			toast({ text: t('concepts.moveFailed'), tone: 'error' }, 6000);
+			void loadConcepts();
+		}
+	}
+
+	/** A card dropped on another concept zone stays with that group (by its anchor image);
+	 *  on «Για έλεγχο» it does not fit its group. */
 	async function moveToGroup(item: Inspiration, key: string, from: From) {
+		if (key === REVIEW) return markNotFit(item, from);
 		const g = concepts?.groups.find((x) => x.key === key);
 		if (!g || g.anchor === item.id) {
 			board?.restore(item.id, from);
@@ -447,6 +500,20 @@
 			toast({ text: t('concepts.moveFailed'), tone: 'error' }, 6000);
 			void loadConcepts(); // the server's groups replace the card's optimistic place
 		}
+	}
+
+	/** The panel's «Ομάδα» field: only for an image that is in a group or in «Για έλεγχο». */
+	function panelConcept(item: Inspiration) {
+		const zone = cview?.zoneOf.get(item.id);
+		const group = cview?.groupOf.get(item.id);
+		if (!cview || !zone || !group) return undefined;
+		return {
+			label: cview.label.get(zone) ?? '',
+			review: zone === REVIEW,
+			groupLabel: cview.label.get(group) || t('concepts.group'),
+			onnotfit: () => void markNotFit(item),
+			onfit: () => void moveToGroup(item, group, {})
+		};
 	}
 
 	// ------------------------------------------------------------ Selection
@@ -833,15 +900,20 @@
 	// The shown image left the list (its tag removed, deleted, filtered out): show it among every
 	// image when it still exists, else close the viewer so the map keys work again.
 	$effect(() => viewer.heal());
-	/** Images of the same project that look like the one in the viewer (no model call: stored vectors). */
+	/** Images of the same project that look like the one in the viewer (no model call: stored vectors).
+	 *  Asked for with the «Παρόμοιες» button; asking ends when the viewer closes. */
 	let viewSimilar = $state<{ id: string; src: string }[]>([]);
+	let simAsked = $state(false);
 	let similarRun = 0;
+	$effect(() => {
+		if (!viewer.item) simAsked = false;
+	});
 	$effect(() => {
 		const id = viewer.id;
 		const run = ++similarRun;
 		viewSimilar = []; // the previous image's strip must not stay clickable while this one loads
-		if (!id || !smart.embed) return;
-		void similarTo(data.pb, id, 'project', 8)
+		if (!id || !smart.embed || !simAsked) return;
+		void similarTo(data.pb, id, 'project', 3)
 			.then((r) => {
 				if (run !== similarRun) return;
 				// Only images this map has loaded: they open in the viewer at once.
@@ -1289,10 +1361,14 @@
 					status={conceptStatus}
 					groups={concepts?.groups.length ?? 0}
 					unplaced={concepts?.unplaced.length ?? 0}
+					unnamed={cview?.unnamed ?? 0}
+					canName={!!concepts && !!cview && canName(concepts, cview)}
+					tokens={conceptTokens}
 					progress={namingShare}
 					inset={rightInset}
 					low={!!results && filtered.length > 0}
 					oncommit={(k) => setConcepts(true, k)}
+					onname={() => void nameGroups()}
 					onclose={() => setConcepts(false)}
 				/>
 			{/if}
@@ -1329,6 +1405,7 @@
 					onnext={navPos >= 0 && navPos < navIds.length - 1 ? () => step(1) : undefined}
 					onexpand={() => viewer.open(selected?.id ?? null)}
 					onpick={pickSimilar}
+					concept={panelConcept(selected)}
 				/>
 			</div>
 		{/if}
@@ -1344,7 +1421,8 @@
 				crop={item.crop}
 				regions={item.regions}
 				note={item.note}
-				similar={viewSimilar.filter((s) => s.id !== item.id && filtered.some((i) => i.id === s.id))}
+				similar={simAsked ? viewSimilar.filter((s) => s.id !== item.id && filtered.some((i) => i.id === s.id)) : null}
+				onasksimilar={async () => (simAsked = await needSmart('embed'))}
 				onsimilar={(id) => viewer.show(id)}
 				tags={viewTags}
 				oncrop={(c) => void saveCrop(item, c)}
