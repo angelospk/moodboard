@@ -459,9 +459,18 @@
 	let sheetTall = $state(false);
 
 	const selIndex = $derived(selectedId ? filtered.findIndex((i) => i.id === selectedId) : -1);
-	/** The panel's image. One that left the view while open (moved to another project, filtered out)
-	 *  stays in the panel until it is closed, so its pending edits keep their retry. */
-	const selected = $derived(selIndex >= 0 ? filtered[selIndex] : selectedId ? (itemsById.get(selectedId) ?? null) : null);
+	/** The panel's image. One that left the view while open (moved to another project, filtered out,
+	 *  dropped by a reload of this project's rows) stays in the panel until it is closed, so its
+	 *  pending edits keep their retry. */
+	let held = $state.raw<Inspiration | null>(null);
+	const selected = $derived.by(() => {
+		if (!selectedId) return null;
+		const it = selIndex >= 0 ? filtered[selIndex] : itemsById.get(selectedId);
+		return it ?? (held?.id === selectedId ? held : null);
+	});
+	$effect(() => {
+		held = selected;
+	});
 
 	/** What a search and a highlighted tag leave, in stepping order (best first for a search by
 	 *  meaning); null when neither narrows the view. The board dims the rest, so it keeps its shape. */
@@ -522,6 +531,8 @@
 	/** A similar image was pressed in the panel: open it here, switching project or level if needed. */
 	async function pickSimilar(id: string) {
 		// The map holds one project's rows: an image of another project is asked for by id.
+		// Store the open image's edits first: the switch below may close its panel.
+		if (panel && !(await panel.save())) return;
 		const it = items.find((i) => i.id === id) ?? (await getInspiration(data.pb, id).catch(() => null));
 		if (!it) return void goto(`/i/${id}`);
 		const shown = project === 'all' || (project === 'none' ? it.project_id === null : it.project_id === project);

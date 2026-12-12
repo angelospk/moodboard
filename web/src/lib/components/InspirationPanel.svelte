@@ -144,10 +144,16 @@
 
 	const unsaved = () => status === 'pending' || status === 'saving' || status === 'error';
 
-	// Leaving the page holds until the edits are stored; on failure it asks first.
+	/** Store pending edits now; false while any is not stored (the panel shows the error and «Ξανά»). */
+	export function save(): Promise<boolean> {
+		return saver.flush();
+	}
+
+	// A link away holds until the edits are stored; on failure it asks first. Other navigations (back,
+	// the map's own goto with its options) are not replayed: the edits are sent as the panel closes.
 	let leaving = false;
 	beforeNavigate((nav) => {
-		if (leaving || nav.type === 'leave' || !unsaved()) return;
+		if (leaving || (nav.type !== 'link' && nav.type !== 'form') || !unsaved()) return;
 		nav.cancel();
 		const to = nav.to?.url;
 		void saver.flush().then(async (ok) => {
