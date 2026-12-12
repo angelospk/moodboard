@@ -66,3 +66,21 @@ group that needs a name, only when the user asks; weak fits (<0.35) go to a "Γ�
 "Δεν ταιριάζει" action; show cost per job from real logs. ProjectSummary refresh is manual. MCP and 3D leave
 the main navigation. Done when opening a ready group makes zero model calls (test) and the UI shows no AI
 control until asked.
+
+## Handoff notes (for the thread that does U4–U5)
+
+- Local browser harness: `/home/harold/work/moodboard-unify/` (`harness_test.go` added to `server/mb` through
+  `-overlay`, `common.py`, one script per step). Run:
+  `PB_URL=http://127.0.0.1:18649 npm run build --prefix web`, then
+  `BROWSER_PY=/home/harold/.local/share/greek-subs/.venv/bin/python SCRIPT=<abs script> go -C server test -overlay=/home/harold/work/moodboard-unify/overlay.json ./mb -run '^TestUnifyHarness$' -count=1 -v`.
+  It seeds project A (6 images, public), B (`EXTRA_B` rows, private), C (2 images 2600 px, public), one
+  Inbox image; the script gets `pidA pidB pidC` and `DEMO_EMAIL`/`DEMO_PASS`; `WEB_BUILD=<dir>` serves
+  another build (a `git worktree` of the base, with `web/node_modules` symlinked) for "before" runs.
+- The web build reads the API address from `PB_URL` (`web/src/env.ts`), not `VITE_PB_URL`.
+- Deploy order when the web calls a new route: `server/deploy.sh` first, check the route answers 401
+  without auth, then push `main`.
+- Known flake: `TestPublicBoardNeverRevealsStoredFileName` failed 1 of ~10 runs (404 on the public
+  file; likely the start-up clean-copy backfill racing `ensureClean`). Server untouched; follow-up.
+- CodeRabbit (free tier, 3 reviews) hit its rate limit on every try on 2026-12-12; one retry per step.
+- U4 starts from: QuickAdd 324 + `/new` 245 + InspirationPanel 717 + `/i/[id]` 744 + web TagInput 182
+  + extension TagInput 196 lines; `/sources` 614.
