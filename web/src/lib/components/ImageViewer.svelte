@@ -146,19 +146,6 @@
 	$effect(() => {
 		if ((zoomed || loupe) && needsHi) wantHi = true;
 	});
-	/** Proactively start loading the HD copy when the user reaches for zoom or loupe. */
-	function warmHi() {
-		if (needsHi) wantHi = true;
-	}
-	const saveData = () =>
-		(globalThis.navigator as { connection?: { saveData?: boolean } } | undefined)?.connection?.saveData === true;
-	// A picture wider than 2048 px: load its large copy quietly a moment after the main one, so zooming
-	// in is sharp at once. Low priority (see the hi image) while nobody zooms.
-	$effect(() => {
-		if (!ready || !needsHi || mainNatural < 2048 || wantHi || editing || saveData()) return;
-		const timer = setTimeout(() => (wantHi = true), 450);
-		return () => clearTimeout(timer);
-	});
 	/** The large copy has just replaced the shown one while zoomed: the HD badge pulses once. */
 	let hiJustReady = $state(false);
 	$effect(() => {
@@ -599,7 +586,7 @@
 								aria-hidden="true"
 								draggable="false"
 								decoding="async"
-								fetchpriority={zoomed || loupe ? 'high' : 'low'}
+								fetchpriority="high"
 								onload={hiLoad}
 								onerror={() => (hiFailed = true)}
 							/>
@@ -710,10 +697,10 @@
 				<button type="button" class="level" title={view.k >= capK - 0.01 && capK < MAX_ZOOM ? t('viewer.atPixels') : `${t('viewer.zoomReset')} (0)`} disabled={!zoomed} onclick={resetZoom} aria-live="polite">
 					{Math.round(view.k * 100)}%{#if (zoomed || loupe) && needsHi}{#if !hiReady}<span class="hdbadge loading" title={t('viewer.hiLoading')}><i class="hds" aria-hidden="true"></i>HD</span>{:else if hiNatural > mainNatural}<span class="hdbadge ready" class:pop={hiJustReady} title={t('viewer.hiReady')}>HD</span>{/if}{/if}
 				</button>
-				<button type="button" class="tool icon" aria-label={t('viewer.zoomIn')} title={`${t('viewer.zoomIn')} (+)`} disabled={view.k >= capK - 0.01} onpointerenter={warmHi} onfocus={warmHi} onclick={() => zoomStep(1.5)}>
+				<button type="button" class="tool icon" aria-label={t('viewer.zoomIn')} title={`${t('viewer.zoomIn')} (+)`} disabled={view.k >= capK - 0.01} onclick={() => zoomStep(1.5)}>
 					<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8h9M8 3.5v9" /></svg>
 				</button>
-				<button type="button" class="tool loupebtn" class:on={loupeOn} aria-pressed={loupeOn} title={t('viewer.loupeTitle')} onpointerenter={warmHi} onfocus={warmHi} onclick={() => (loupeOn = !loupeOn)}>
+				<button type="button" class="tool loupebtn" class:on={loupeOn} aria-pressed={loupeOn} title={t('viewer.loupeTitle')} onclick={() => (loupeOn = !loupeOn)}>
 					<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5" /><path d="M10.3 10.3l3.2 3.2" /></svg>
 					{t('viewer.loupe')}
 				</button>
