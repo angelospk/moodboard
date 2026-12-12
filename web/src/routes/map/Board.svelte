@@ -43,7 +43,8 @@
 	} from './board.js';
 
 	interface Props {
-		pb: PocketBase;
+		/** Used only to save positions (with `canSave`); a read-only board needs no client. */
+		pb?: PocketBase;
 		/** The cards in view (already filtered by project and level). */
 		items: Inspiration[];
 		urlOf: (i: Inspiration) => string | null;
@@ -60,7 +61,8 @@
 		/** Map scope of the loaded data ('all', 'none' or a project id) and its saved positions. */
 		scope: string;
 		seed: Record<string, { x: number; y: number }>;
-		canSave: boolean;
+		/** Save card positions through `pb`. Default false: a read-only board. */
+		canSave?: boolean;
 		/** Screen px on the right covered by the panel (fit and centre avoid it). */
 		rightInset: number;
 		/** Screen px at the bottom covered by the panel sheet on a phone. */
@@ -71,13 +73,15 @@
 		/** Open the full-screen viewer for a card without selecting it. Undefined hides the card's button. */
 		onexpand?: (id: string) => void;
 		onbackground: () => void;
-		oncontext: (c: BoardContext) => void;
-		onfiles: (files: File[], spot: Spot) => void;
+		/** Without it the browser's own context menu shows. */
+		oncontext?: (c: BoardContext) => void;
+		/** Without it files cannot be dropped on the board. */
+		onfiles?: (files: File[], spot: Spot) => void;
 		/** Double-click on empty canvas: add an image there. */
-		onpick: (spot: Spot) => void;
+		onpick?: (spot: Spot) => void;
 		/** A card was dropped inside another zone; `from` is where it was before the drag. */
-		onrezone: (item: Inspiration, tag: string, from: Placement) => void;
-		ontoast: (msg: string) => void;
+		onrezone?: (item: Inspiration, tag: string, from: Placement) => void;
+		ontoast?: (msg: string) => void;
 		/** The zone of a card; by default its first tag. Concept groups pass the group key. */
 		zoneOf?: (item: Inspiration) => string | null;
 		/** Place of each zone in the layout, when it must not follow the zone sizes (concept groups:
@@ -108,7 +112,7 @@
 		matches,
 		scope,
 		seed,
-		canSave,
+		canSave = false,
 		rightInset,
 		bottomInset = 0,
 		onselect,
@@ -128,6 +132,9 @@
 		fresh = new Set<string>(),
 		weak = new Set<string>()
 	}: Props = $props();
+
+	/** The client to save positions with; none on a read-only board. */
+	const store = $derived(canSave ? pb : undefined);
 
 	const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 	const K_MIN = 0.15;
@@ -1005,7 +1012,7 @@
 		pin(n);
 		const target = dropZone;
 		dropZone = null;
-		if (target) onrezone(n.item, target, d.from);
+		if (target) onrezone?.(n.item, target, d.from);
 		refreshAnchors();
 		drawZones();
 		reheat(0.25);
@@ -1102,6 +1109,7 @@
 	// ------------------------------------------------- Menus, drop, dblclick
 
 	function onContext(e: MouseEvent) {
+		if (!oncontext) return;
 		e.preventDefault();
 		const card = (e.target as HTMLElement).closest<HTMLElement>('.node');
 		if (card?.dataset.item) {
@@ -1112,15 +1120,17 @@
 	}
 
 	function onDblClick(e: MouseEvent) {
-		if ((e.target as HTMLElement).closest('.node, .zhead')) return;
+		if (!onpick || (e.target as HTMLElement).closest('.node, .zhead')) return;
 		onpick(spotAtClient(e.clientX, e.clientY));
 	}
 
 	const hasFiles = (e: DragEvent) => !!e.dataTransfer && [...e.dataTransfer.types].includes('Files');
 
+	// Without onfiles a dropped file is still caught, so the browser does not leave the board to open it.
 	function onDragOver(e: DragEvent) {
 		if (!hasFiles(e)) return;
 		e.preventDefault();
+		if (!onfiles) return;
 		if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
 		fileOver = true;
 		lastClient = { x: e.clientX, y: e.clientY };
@@ -1138,12 +1148,13 @@
 	function onDrop(e: DragEvent) {
 		if (!hasFiles(e)) return;
 		e.preventDefault();
+		if (!onfiles) return;
 		fileOver = false;
 		dropZone = null;
 		const files = [...(e.dataTransfer?.files ?? [])];
 		const images = files.filter((f) => f.type.startsWith('image/'));
 		if (!images.length) {
-			ontoast(t('board.onlyImages'));
+			ontoast?.(t('board.onlyImages'));
 			return;
 		}
 		onfiles(images, spotAtClient(e.clientX, e.clientY));
@@ -1156,7 +1167,7 @@
 	let saveTimer: ReturnType<typeof setTimeout> | undefined;
 
 	function queueSave(key: string, x: number, y: number) {
-		if (!canSave || !seededScope) return;
+		if (!store || !seededScope) return;
 		pendingSaves.set(`${seededScope}|${key}`, { scope: seededScope, key, x, y });
 		clearTimeout(saveTimer);
 		saveTimer = setTimeout(() => void flushSaves(), 600);
@@ -1168,7 +1179,7 @@
 	function serial(job: () => PromiseLike<unknown>, failText: string): Promise<void> {
 		writes = writes.then(job).then(
 			() => {},
-			() => ontoast(failText)
+			() => ontoast?.(failText)
 		);
 		return writes;
 	}
@@ -1177,7 +1188,8 @@
 	function flushSaves(): Promise<void> {
 		clearTimeout(saveTimer);
 		saveTimer = undefined;
-		if (pendingSaves.size === 0) return writes;
+		const db = store;
+		if (!db || pendingSaves.size === 0) return writes;
 		const rows = [...pendingSaves.values()];
 		pendingSaves.clear();
 		const byScope = new Map<string, { key: string; x: number; y: number }[]>();
@@ -1189,7 +1201,7 @@
 		return serial(
 			async () => {
 				// Wait for every scope before the chain moves on, so a later delete never races a write.
-				const res = await Promise.allSettled([...byScope].map(([sc, list]) => savePositions(pb, sc, list)));
+				const res = await Promise.allSettled([...byScope].map(([sc, list]) => savePositions(db, sc, list)));
 				const bad = res.find((r) => r.status === 'rejected');
 				if (bad) throw bad.reason;
 			},
@@ -1215,10 +1227,11 @@
 		mem.set(key, p);
 		if (n) Object.assign(n, p);
 		if (pinned) queueSave(key, from.fx as number, from.fy as number);
-		else if (canSave && seededScope) {
+		else if (store && seededScope) {
 			pendingSaves.delete(`${seededScope}|${key}`);
 			const sc = seededScope;
-			void serial(() => deletePosition(pb, sc, key), t('board.positionNotSaved'));
+			const db = store;
+			void serial(() => deletePosition(db, sc, key), t('board.positionNotSaved'));
 		}
 		reheat(0.3);
 	}
@@ -1228,7 +1241,7 @@
 		const key = `i:${itemId}`;
 		mem.delete(key);
 		for (const k of pendingSaves.keys()) if (k.endsWith(`|${key}`)) pendingSaves.delete(k);
-		if (canSave) void serial(() => deletePosition(pb, null, key), t('board.positionNotRemoved'));
+		if (store) void serial(() => deletePosition(store, null, key), t('board.positionNotRemoved'));
 	}
 
 	/** Unpin every card in view, forget their saved spots and lay the board out again. */
@@ -1251,9 +1264,10 @@
 		autoFit = true;
 		fitPending = true;
 		reheat(0.9);
-		if (!canSave || !seededScope) return undo;
+		if (!store || !seededScope) return undo;
 		const sc = seededScope;
-		await serial(() => deletePosition(pb, sc, keys), t('board.layoutNotSaved'));
+		const db = store;
+		await serial(() => deletePosition(db, sc, keys), t('board.layoutNotSaved'));
 		// Another map opened while the layout was being stored: an Undo there would do nothing.
 		return seededScope === sc ? undo : undefined;
 	}

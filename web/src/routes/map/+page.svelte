@@ -29,7 +29,8 @@
 	import type { RecordModel, RecordSubscription } from 'pocketbase';
 	import InspirationPanel from '#lib/components/InspirationPanel.svelte';
 	import ImageViewer from '#lib/components/ImageViewer.svelte';
-	import { CardWarmer, neighborUrls } from '#lib/prefetch.js';
+	import { CardWarmer } from '#lib/prefetch.js';
+	import { BoardViewer } from '#lib/viewer.svelte.js';
 	import Board, { type BoardContext, type Spot } from './Board.svelte';
 	import BoardHeader from './BoardHeader.svelte';
 	import TagChips from './TagChips.svelte';
@@ -57,7 +58,7 @@
 	import Toasts, { type Toast } from './Toasts.svelte';
 	import Icon from './Icon.svelte';
 	import ShareMenu from './ShareMenu.svelte';
-	import { CARD_GAP, isTyping, resultIds, searchText, viewerList, zoneColors } from './board.js';
+	import { CARD_GAP, isTyping, resultIds, searchText, tagStats, viewerList, zoneColors } from './board.js';
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
@@ -186,14 +187,8 @@
 		}
 	}
 
-	const tagStats = $derived.by(() => {
-		const count = new Map<string, number>();
-		for (const i of filtered) for (const t of new Set(i.tags ?? [])) count.set(t, (count.get(t) ?? 0) + 1);
-		return [...count]
-			.map(([tag, n]) => ({ tag, count: n }))
-			.sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
-	});
-	const colors = $derived(zoneColors(tagStats.map((t) => t.tag)));
+	const tagCounts = $derived(tagStats(filtered));
+	const colors = $derived(zoneColors(tagCounts.map((t) => t.tag)));
 
 	const options = $derived.by(() => {
 		const per = new Map<string | null, number>();
@@ -260,7 +255,7 @@
 	const zoneRank = $derived(cview ? new Map(zoneOrder.map((k, i) => [k, i])) : null);
 	/** The chip row: tags, or the concept groups in concept mode. A chip highlights its zone. */
 	const chips = $derived(
-		cview && concepts ? conceptChips(concepts, cview, new Set(filtered.map((i) => i.id))) : tagStats
+		cview && concepts ? conceptChips(concepts, cview, new Set(filtered.map((i) => i.id))) : tagCounts
 	);
 	const chipColors = $derived(cview ? boardColors : colors);
 
@@ -789,40 +784,23 @@
 		toast(t('map.imageDeleted'));
 	}
 
-	/** Full-screen viewer: the expand button on a card or on the panel image, or Space on the selected one. */
-	let viewId = $state<string | null>(null);
-	/** The viewer steps only through the images of this tag; null = every image. */
-	let viewTag = $state<string | null>(null);
 	/** The images of a tag, or of a concept group in concept mode (board order); null = every image. */
 	function listFor(tag: string | null): Inspiration[] {
 		if (!cview) return viewerList(filtered, tag);
 		return tag === null ? boardItems : boardItems.filter((i) => cview.zoneOf.get(i.id) === tag);
 	}
-	const viewList = $derived(listFor(viewTag));
-	const viewIndex = $derived(viewId ? viewList.findIndex((i) => i.id === viewId) : -1);
-	const viewItem = $derived(viewIndex >= 0 ? viewList[viewIndex] : null);
+	/** Full-screen viewer: the expand button on a card or on the panel image, or Space on the selected one.
+	 *  Opening limits it to the image's zone: its first tag, or its concept group. */
+	const viewer = new BoardViewer(listFor, (id) => (cview ? cview.zoneOf.get(id) : items.find((i) => i.id === id)?.tags?.[0]));
 	const viewTags = $derived(chips.map((s) => ({ ...s, color: chipColors.get(s.tag)?.dark })));
 	// The shown image left the list (its tag removed, deleted, filtered out): show it among every
 	// image when it still exists, else close the viewer so the map keys work again.
-	$effect(() => {
-		if (!viewId || viewIndex >= 0) return;
-		if (viewTag !== null && filtered.some((i) => i.id === viewId)) viewTag = null;
-		else viewId = null;
-	});
-	function viewStep(dir: -1 | 1) {
-		const next = viewList[viewIndex + dir];
-		if (next) viewId = next.id;
-	}
-	/** Open the viewer on an image, limited to its zone: its first tag, or its concept group. */
-	function openView(id: string | null) {
-		viewTag = (id && (cview ? cview.zoneOf.get(id) : items.find((i) => i.id === id)?.tags?.[0])) || null;
-		viewId = id;
-	}
+	$effect(() => viewer.heal());
 	/** Images of the same project that look like the one in the viewer (no model call: stored vectors). */
 	let viewSimilar = $state<{ id: string; src: string }[]>([]);
 	let similarRun = 0;
 	$effect(() => {
-		const id = viewId;
+		const id = viewer.id;
 		const run = ++similarRun;
 		viewSimilar = []; // the previous image's strip must not stay clickable while this one loads
 		if (!id || !smart.embed) return;
@@ -840,22 +818,6 @@
 				if (run === similarRun) viewSimilar = [];
 			});
 	});
-	/** A similar image: shown among its tag's images when it has the shown tag, else among every image. */
-	function showSimilar(id: string) {
-		if (viewList.some((i) => i.id === id)) viewId = id;
-		else if (filtered.some((i) => i.id === id)) {
-			viewTag = null;
-			viewId = id;
-		}
-	}
-	/** Another tag chip: stay on the image when it has the tag, else go to the tag's first image. */
-	function pickViewTag(tag: string | null) {
-		const list = listFor(tag);
-		if (!list.length) return;
-		viewTag = tag;
-		if (!list.some((i) => i.id === viewId)) viewId = list[0].id;
-	}
-
 	/** The card shows the new crop at once; if the server refuses, the old one comes back. */
 	/** Crop saves of one row run one after another, so the server ends with the last crop chosen. */
 	const cropQueue = new Map<string, Promise<void>>();
@@ -994,7 +956,7 @@
 	// -------------------------------------------------------------- Keyboard
 
 	function onKey(e: KeyboardEvent) {
-		if (viewId) return; // the full-screen viewer handles its own keys
+		if (viewer.id) return; // the full-screen viewer handles its own keys
 		if (e.key === 'Escape') {
 			// First Esc leaves the field (e.g. the note focused after adding); the next one closes.
 			if (isTyping(e.target)) {
@@ -1019,7 +981,7 @@
 		else if (e.code === 'KeyL') void layoutAgain();
 		else if (e.code === 'KeyG' && canConcepts) void toggleConcepts();
 		// Space on a focused control (a result arrow, Retry, Undo) presses that control, as everywhere else.
-		else if (e.code === 'Space' && selected && !uploading.has(selected.id) && !t?.closest('button:not(.node), a[href], input, select, summary, label')) openView(selected.id);
+		else if (e.code === 'Space' && selected && !uploading.has(selected.id) && !t?.closest('button:not(.node), a[href], input, select, summary, label')) viewer.open(selected.id);
 		else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && selected && t?.getAttribute('type') !== 'range') {
 			step(e.key === 'ArrowLeft' ? -1 : 1);
 		} else return;
@@ -1195,7 +1157,7 @@
 				{bottomInset}
 				{uploading}
 				onselect={(id) => (uploading.has(id) ? toast(t('map.stillUploading')) : select(id))}
-				onexpand={(id) => (uploading.has(id) ? toast(t('map.stillUploading')) : openView(id))}
+				onexpand={(id) => (uploading.has(id) ? toast(t('map.stillUploading')) : viewer.open(id))}
 				oncardintent={warmCard}
 				onbackground={() => {
 					if (selectedId) void (panel ? panel.close() : select(null));
@@ -1322,37 +1284,31 @@
 					onclose={() => select(null)}
 					onprev={navPos > 0 ? () => step(-1) : undefined}
 					onnext={navPos >= 0 && navPos < navIds.length - 1 ? () => step(1) : undefined}
-					onexpand={() => openView(selected?.id ?? null)}
+					onexpand={() => viewer.open(selected?.id ?? null)}
 					onpick={pickSimilar}
 				/>
 			</div>
 		{/if}
 
-		{#if viewItem}
+		{#if viewer.item}
+			{@const item = viewer.item}
 			<ImageViewer
-				src={urlOf(viewItem)}
-				gif={isGifUrl(viewItem.image_path)}
-				alt={viewItem.note || t('item.alt')}
-				sourceUrl={viewItem.source_url}
-				crop={viewItem.crop}
-				regions={viewItem.regions}
-				note={viewItem.note}
-				similar={viewSimilar.filter((s) => s.id !== viewItem.id && filtered.some((i) => i.id === s.id))}
-				onsimilar={showSimilar}
+				{...viewer.nav(urlOf)}
+				src={urlOf(item)}
+				gif={isGifUrl(item.image_path)}
+				alt={item.note || t('item.alt')}
+				sourceUrl={item.source_url}
+				crop={item.crop}
+				regions={item.regions}
+				note={item.note}
+				similar={viewSimilar.filter((s) => s.id !== item.id && filtered.some((i) => i.id === s.id))}
+				onsimilar={(id) => viewer.show(id)}
 				tags={viewTags}
-				tag={viewTag}
-				position={{ n: viewIndex + 1, of: viewList.length }}
-				neighbors={neighborUrls(viewList, viewIndex, urlOf)}
-				ontag={pickViewTag}
-				oncrop={(c) => void saveCrop(viewItem, c)}
+				oncrop={(c) => void saveCrop(item, c)}
 				onedit={() => {
-					const id = viewItem.id;
-					viewId = null;
-					select(id);
+					viewer.close();
+					select(item.id);
 				}}
-				onclose={() => (viewId = null)}
-				onprev={viewIndex > 0 ? () => viewStep(-1) : undefined}
-				onnext={viewIndex < viewList.length - 1 ? () => viewStep(1) : undefined}
 			/>
 		{/if}
 	</div>

@@ -2,42 +2,34 @@
 	import { onMount } from 'svelte';
 	import { t } from '#lib/i18n.js';
 	// Read-only view of a public board: the owner's layout, images and what the owner chose to show.
-	// Nothing here writes: the board gets canSave=false and no-op callbacks, and the server has no write route.
+	// Nothing here writes: the board gets no client, no save flag and no editing callbacks, and the server has no write route.
 	import Board from '../../map/Board.svelte';
 	import TagChips from '../../map/TagChips.svelte';
 	import Icon from '../../map/Icon.svelte';
 	import ImageViewer from '#lib/components/ImageViewer.svelte';
-	import { viewerList, zoneColors } from '../../map/board.js';
-	import PocketBase, { BaseAuthStore } from 'pocketbase';
-	import { PB_URL } from '#lib/pb.js';
+	import { tagStats, viewerList, zoneColors } from '../../map/board.js';
 	import { publicImageUrl } from '#lib/share.js';
-	import { CardWarmer, neighborUrls } from '#lib/prefetch.js';
+	import { CardWarmer } from '#lib/prefetch.js';
+	import { BoardViewer } from '#lib/viewer.svelte.js';
 	import { hostOf } from '#lib/sources.js';
 	import type { Inspiration } from '#lib/types.js';
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
 
-	// Board wants a client only to save positions (off here); this one has no session at all.
-	const anon = new PocketBase(PB_URL, new BaseAuthStore());
 	const items = $derived(data.board?.inspirations ?? []);
 	let notesOn = $state(true);
 	let highlight = $state<string | null>(null);
 	let selectedId = $state<string | null>(null);
 	let board = $state<ReturnType<typeof Board>>();
 
-	const tagStats = $derived.by(() => {
-		const count = new Map<string, number>();
-		for (const i of items) for (const t of new Set(i.tags)) count.set(t, (count.get(t) ?? 0) + 1);
-		return [...count].map(([tag, n]) => ({ tag, count: n })).sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
-	});
-	const colors = $derived(zoneColors(tagStats.map((t) => t.tag)));
+	const tagCounts = $derived(tagStats(items));
+	const colors = $derived(zoneColors(tagCounts.map((t) => t.tag)));
 	const urlOf = (i: Inspiration) => publicImageUrl(data.id, i.id, i.ver);
 	const hasNotes = $derived(items.some((i) => i.note || i.regions.length));
 	const selected = $derived(items.find((i) => i.id === selectedId) ?? null);
 	/** Only http(s) sources become links (a javascript: URL would run here). */
 	const sourceHost = $derived(hostOf(selected?.source_url));
-	const noop = () => {};
 
 	// Pre-warm a card's viewer copy the moment the visitor starts pressing it (150-250ms head start before pointerup).
 	const warmer = new CardWarmer();
@@ -53,26 +45,11 @@
 
 	// A click on a card opens it full screen (a visitor cannot edit, so there is no panel).
 	// The arrows step only through the opened card's zone tag, until the visitor picks another chip.
-	let viewId = $state<string | null>(null);
-	let viewTag = $state<string | null>(null);
-	const viewList = $derived(viewerList(items, viewTag));
-	const viewIndex = $derived(viewId ? viewList.findIndex((i) => i.id === viewId) : -1);
-	const viewItem = $derived(viewIndex >= 0 ? viewList[viewIndex] : null);
-	const viewTags = $derived(tagStats.map((s) => ({ ...s, color: colors.get(s.tag)?.dark })));
-	function viewStep(dir: -1 | 1) {
-		const next = viewList[viewIndex + dir];
-		if (next) viewId = next.id;
-	}
-	function openView(id: string) {
-		viewTag = items.find((i) => i.id === id)?.tags?.[0] ?? null;
-		viewId = id;
-	}
-	function pickViewTag(tag: string | null) {
-		const list = viewerList(items, tag);
-		if (!list.length) return;
-		viewTag = tag;
-		if (!list.some((i) => i.id === viewId)) viewId = list[0].id;
-	}
+	const viewer = new BoardViewer(
+		(tag) => viewerList(items, tag),
+		(id) => items.find((i) => i.id === id)?.tags?.[0]
+	);
+	const viewTags = $derived(tagCounts.map((s) => ({ ...s, color: colors.get(s.tag)?.dark })));
 </script>
 
 <svelte:head>
@@ -103,9 +80,9 @@
 	{#if data.board?.project.description}
 		<p class="desc">{data.board.project.description}</p>
 	{/if}
-	{#if tagStats.length}
+	{#if tagCounts.length}
 		<div class="tagrow">
-			<TagChips tags={tagStats} {colors} {highlight} ontoggle={(t) => (highlight = highlight === t ? null : t)} />
+			<TagChips tags={tagCounts} {colors} {highlight} ontoggle={(t) => (highlight = highlight === t ? null : t)} />
 		</div>
 	{/if}
 
@@ -117,7 +94,6 @@
 		{:else}
 			<Board
 				bind:this={board}
-				pb={anon}
 				{items}
 				{urlOf}
 				{colors}
@@ -128,34 +104,23 @@
 				matches={null}
 				scope="shared"
 				seed={data.board?.positions ?? {}}
-				canSave={false}
 				rightInset={0}
-				onselect={(id) => ((selectedId = id), openView(id))}
+				onselect={(id) => ((selectedId = id), viewer.open(id))}
 				oncardintent={warmCard}
 				onbackground={() => (selectedId = null)}
-				oncontext={noop}
-				onfiles={noop}
-				onpick={noop}
-				onrezone={noop}
-				ontoast={noop}
 			/>
 		{/if}
-		{#if viewItem}
+		{#if viewer.item}
+			{@const item = viewer.item}
 			<ImageViewer
-				src={urlOf(viewItem)}
-				alt={viewItem.note || t('item.alt')}
-				sourceUrl={viewItem.source_url}
-				crop={viewItem.crop}
-				regions={viewItem.regions}
-				note={viewItem.note}
+				{...viewer.nav(urlOf)}
+				src={urlOf(item)}
+				alt={item.note || t('item.alt')}
+				sourceUrl={item.source_url}
+				crop={item.crop}
+				regions={item.regions}
+				note={item.note}
 				tags={viewTags}
-				tag={viewTag}
-				position={{ n: viewIndex + 1, of: viewList.length }}
-				neighbors={neighborUrls(viewList, viewIndex, urlOf)}
-				ontag={pickViewTag}
-				onclose={() => (viewId = null)}
-				onprev={viewIndex > 0 ? () => viewStep(-1) : undefined}
-				onnext={viewIndex < viewList.length - 1 ? () => viewStep(1) : undefined}
 			/>
 		{/if}
 		{#if selected?.source_url && sourceHost}
