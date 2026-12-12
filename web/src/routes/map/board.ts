@@ -507,6 +507,13 @@ export function isTyping(target: EventTarget | null): boolean {
 	return !['checkbox', 'radio', 'range', 'button', 'submit', 'reset', 'file', 'color'].includes(input.type);
 }
 
+/** Tags of the cards in view with how many cards carry each, most used first, then by name. */
+export function tagStats(items: Inspiration[]): { tag: string; count: number }[] {
+	const count = new Map<string, number>();
+	for (const i of items) for (const t of new Set(i.tags ?? [])) count.set(t, (count.get(t) ?? 0) + 1);
+	return [...count].map(([tag, n]) => ({ tag, count: n })).sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
+}
+
 /** The images the full-screen viewer steps through: those with the tag (anywhere in their tags),
  *  in board order. null = every image. */
 export function viewerList(items: Inspiration[], tag: string | null): Inspiration[] {

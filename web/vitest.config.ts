@@ -1,7 +1,10 @@
 import { defineConfig } from 'vitest/config';
 import { fileURLToPath } from 'node:url';
+import { svelte } from '@sveltejs/vite-plugin-svelte';
 
 export default defineConfig({
+	// Compiles runes in *.svelte.ts modules (tests/viewer.svelte.test.ts).
+	plugins: [svelte()],
 	tsconfig: './tsconfig.json',
 	resolve: { alias: [{ find: /^#lib\/(.*)\.js$/, replacement: fileURLToPath(new URL('./src/lib/$1', import.meta.url)) }] },
 	test: {
