@@ -28,8 +28,8 @@ Source: Astra report `/home/harold/work/moodboard-astra-2026-12-12/REPORT.md` (�
 | Step | What | State |
 |---|---|---|
 | Slice | Viewer prev/next + counter on narrow screens, Close fits at 320 px | done, `d35b57f` |
-| U0 | Worker: cached public image only after board confirmed ≤60 s; browser max-age ≤ what is left | done, `e29c98f`, deployed. CodeRabbit pending (rate limit) |
-| U1 | One board read model for owner and guest | todo |
+| U0 | Worker: cached public image only after board confirmed ≤60 s; browser max-age ≤ what is left | done, `e29c98f`, deployed. CodeRabbit: rate limit again 2026-12-12 12:10 UTC, retried on the U2 range |
+| U1 | One board read model for owner and guest | done: one `BoardViewer` (`web/src/lib/viewer.svelte.ts`) + `tagStats` for both pages; Board takes `pb`/`canSave`/owner callbacks as optional, warms cards itself; guest has no anon client, no no-ops. Lines (2 pages + Board + board.ts + viewer) 4,586 → 4,584. Same-shape loader moved to U2 (it changes the owner loader anyway). Codex APPROVE (round 2). Proof: `/home/harold/work/moodboard-unify/u1-after.json` (same cards, zones and viewer steps as owner and guest) |
 | U2 | Map loads one project, not the whole library; one API-URL source | todo |
 | U3 | Image sizes: 480 map, ≤2048 viewer, 4096 only on zoom/loupe | todo |
 | U4 | One save form, one editor, one TagInput; Sources = a filter; Inbox | todo |
@@ -45,7 +45,7 @@ derived-state module for cards/groups/positions/order, and give Board optional o
 no-op callbacks. Done when both pages use the same module, duplicated logic is deleted, all tests pass, and
 a browser run shows the same board as owner and guest.
 
-**U2 — load one project.** `map/+page.ts` calls `listInspirations()` → `getFullList` for the whole library.
+**U2 — load one project.** Owner and guest loaders return the same board shape (from U1). `map/+page.ts` calls `listInspirations()` → `getFullList` for the whole library.
 Load the current project plus a project list with counts; "search everywhere" asks separately. Replace the
 API URL / thumbnail preload copy in `web/src/app.html` with one build-time source. Done when opening a
 project makes one data request for that project only (trace proves it) and cold open is not slower.

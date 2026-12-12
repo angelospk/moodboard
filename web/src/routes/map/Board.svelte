@@ -24,6 +24,7 @@
 	import type PocketBase from 'pocketbase';
 	import type { Inspiration } from '#lib/types.js';
 	import { deletePosition, savePositions, thumbUrl } from '#lib/inspirations.js';
+	import { CardWarmer } from '#lib/prefetch.js';
 	import { aspectOf, rememberAspect } from '#lib/aspects.js';
 	import {
 		anchorForce,
@@ -68,8 +69,6 @@
 		/** Screen px at the bottom covered by the panel sheet on a phone. */
 		bottomInset?: number;
 		onselect: (id: string) => void;
-		/** Fires on pointerdown on a card so a viewer can pre-warm its image before pointerup. */
-		oncardintent?: (id: string) => void;
 		/** Open the full-screen viewer for a card without selecting it. Undefined hides the card's button. */
 		onexpand?: (id: string) => void;
 		onbackground: () => void;
@@ -116,7 +115,6 @@
 		rightInset,
 		bottomInset = 0,
 		onselect,
-		oncardintent,
 		onexpand,
 		onbackground,
 		oncontext,
@@ -135,6 +133,7 @@
 
 	/** The client to save positions with; none on a read-only board. */
 	const store = $derived(canSave ? pb : undefined);
+	const warmer = new CardWarmer();
 
 	const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 	const K_MIN = 0.15;
@@ -925,7 +924,8 @@
 		if (e.pointerType === 'mouse' && e.button !== 0) return;
 		e.stopPropagation();
 		stageRect(true);
-		oncardintent?.(n.item.id);
+		// Warm the viewer copy now: 150-250 ms before the click opens the panel or the viewer.
+		if (!uploading.has(n.item.id)) warmer.warm(urlOf(n.item));
 		(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
 		if (e.pointerType === 'touch') {
 			// A second finger turns any drag into a pinch, wherever the fingers land.
@@ -1246,7 +1246,6 @@
 		if (db) void serial(() => deletePosition(db, null, key), t('board.positionNotRemoved'));
 	}
 
-	/** Unpin every card in view, forget their saved spots and lay the board out again. */
 	/** Lay the cards in view out again. Cards placed by hand lose their spot; the answer is a function
 	 *  that puts every card back (undefined when no card was placed by hand, so nothing is lost). */
 	export async function autoLayout(): Promise<(() => void) | undefined> {
@@ -1314,6 +1313,7 @@
 			window.removeEventListener('pagehide', onHide);
 			void flushSaves();
 			ro?.disconnect();
+			warmer.stop();
 			sim?.stop();
 			sim = null;
 		};

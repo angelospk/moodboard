@@ -29,7 +29,6 @@
 	import type { RecordModel, RecordSubscription } from 'pocketbase';
 	import InspirationPanel from '#lib/components/InspirationPanel.svelte';
 	import ImageViewer from '#lib/components/ImageViewer.svelte';
-	import { CardWarmer } from '#lib/prefetch.js';
 	import { BoardViewer } from '#lib/viewer.svelte.js';
 	import Board, { type BoardContext, type Spot } from './Board.svelte';
 	import BoardHeader from './BoardHeader.svelte';
@@ -96,14 +95,6 @@
 	function urlOf(i: Inspiration): string | null {
 		return localUrls[i.id] ?? data.urls[i.image_path] ?? liveUrls[i.image_path] ?? null;
 	}
-
-	// Pre-warm a card's panel/viewer copy the moment a pointer goes down on it (same as the public board).
-	const warmer = new CardWarmer();
-	function warmCard(id: string) {
-		const item = itemsById.get(id);
-		if (item && !uploading.has(id)) warmer.warm(urlOf(item));
-	}
-	onMount(() => () => warmer.stop());
 
 	function setItem(row: Inspiration) {
 		items = items.map((i) => (i.id === row.id ? { ...i, ...row } : i));
@@ -1158,7 +1149,6 @@
 				{uploading}
 				onselect={(id) => (uploading.has(id) ? toast(t('map.stillUploading')) : select(id))}
 				onexpand={(id) => (uploading.has(id) ? toast(t('map.stillUploading')) : viewer.open(id))}
-				oncardintent={warmCard}
 				onbackground={() => {
 					if (selectedId) void (panel ? panel.close() : select(null));
 				}}

@@ -9,7 +9,6 @@
 	import ImageViewer from '#lib/components/ImageViewer.svelte';
 	import { tagStats, viewerList, zoneColors } from '../../map/board.js';
 	import { publicImageUrl } from '#lib/share.js';
-	import { CardWarmer } from '#lib/prefetch.js';
 	import { BoardViewer } from '#lib/viewer.svelte.js';
 	import { hostOf } from '#lib/sources.js';
 	import type { Inspiration } from '#lib/types.js';
@@ -31,17 +30,8 @@
 	/** Only http(s) sources become links (a javascript: URL would run here). */
 	const sourceHost = $derived(hostOf(selected?.source_url));
 
-	// Pre-warm a card's viewer copy the moment the visitor starts pressing it (150-250ms head start before pointerup).
-	const warmer = new CardWarmer();
-	function warmCard(id: string) {
-		const item = items.find((i) => i.id === id);
-		if (item) warmer.warm(urlOf(item));
-	}
-	onMount(() => () => {
-		const w = globalThis as { __mbThumbs?: unknown };
-		if (w.__mbThumbs) delete w.__mbThumbs;
-		warmer.stop();
-	});
+	// Drop the thumbnails app.html started early: the cards hold their own copies by now.
+	onMount(() => () => void delete (globalThis as { __mbThumbs?: unknown }).__mbThumbs);
 
 	// A click on a card opens it full screen (a visitor cannot edit, so there is no panel).
 	// The arrows step only through the opened card's zone tag, until the visitor picks another chip.
@@ -106,7 +96,6 @@
 				seed={data.board?.positions ?? {}}
 				rightInset={0}
 				onselect={(id) => ((selectedId = id), viewer.open(id))}
-				oncardintent={warmCard}
 				onbackground={() => (selectedId = null)}
 			/>
 		{/if}
