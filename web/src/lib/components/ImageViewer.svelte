@@ -26,7 +26,7 @@
 		/** Leave the viewer and open the editor for this image. Undefined hides the button. */
 		onedit?: () => void;
 		onclose: () => void;
-		/** Undefined hides the arrow. */
+		/** Undefined disables this direction. */
 		onprev?: () => void;
 		onnext?: () => void;
 		/** Tag chips over the image: the arrows step only through the chosen tag's images. */
@@ -557,19 +557,10 @@
 					<i class="dot" aria-hidden="true"></i>{c.label ?? c.tag}<span class="n">{c.count}</span>
 				</button>
 			{/each}
-			{#if position && position.of > 1}
-				<span class="pos" aria-live="polite">{position.n} / {position.of}</span>
-			{/if}
 		</nav>
 	{/if}
 
 	<div class="frame">
-		{#if onprev && !editing}
-			<button type="button" class="nav prev" aria-label={t('viewer.prev')} title={t('panel.prevTitle')} onclick={onprev}>
-				<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3L5 8l5 5" /></svg>
-			</button>
-		{/if}
-
 		{#if src}
 			<div
 				class="stage"
@@ -662,12 +653,6 @@
 			<!-- Over the bottom of the picture, so opening it does not shrink or move the image. -->
 			<p class="vnote" id="viewer-note">{noteText}</p>
 		{/if}
-
-		{#if onnext && !editing}
-			<button type="button" class="nav next" aria-label={t('viewer.next')} title={t('panel.nextTitle')} onclick={onnext}>
-				<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3l5 5-5 5" /></svg>
-			</button>
-		{/if}
 	</div>
 
 	{#if lens}
@@ -685,6 +670,19 @@
 		</div>
 	{/if}
 	<footer>
+		{#if !editing && (onprev || onnext)}
+			<div class="pager">
+				<button type="button" class="nav prev" aria-label={t('viewer.prev')} title={t('panel.prevTitle')} onclick={onprev} disabled={!onprev}>
+					<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3L5 8l5 5" /></svg>
+				</button>
+				{#if position}
+					<span class="pos" aria-live="polite">{position.n} / {position.of}</span>
+				{/if}
+				<button type="button" class="nav next" aria-label={t('viewer.next')} title={t('panel.nextTitle')} onclick={onnext} disabled={!onnext}>
+					<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3l5 5-5 5" /></svg>
+				</button>
+			</div>
+		{/if}
 		{#if editing}
 			<p class="hint">{t('viewer.cropHint')}{#if gif || isGifUrl(src)}{' '}{t('viewer.cropGifHint')}{/if}</p>
 			<div class="actions">
@@ -748,6 +746,22 @@
 		gap: 12px;
 		padding: 12px 16px;
 		min-height: 56px;
+	}
+	header {
+		flex-wrap: wrap;
+	}
+	.meta {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.meta:empty {
+		display: none;
+	}
+	.tools {
+		margin-left: auto;
+		flex-wrap: wrap;
+		justify-content: flex-end;
 	}
 	.meta a {
 		color: rgb(236 232 224 / 0.75);
@@ -884,12 +898,18 @@
 		font-variant-numeric: tabular-nums;
 		opacity: 0.6;
 	}
-	.pos {
+	.pager {
+		display: flex;
+		align-items: center;
+		gap: 12px;
 		flex: none;
-		margin-left: 6px;
-		font-size: 12px;
+	}
+	.pos {
+		min-width: 6ch;
+		text-align: center;
+		font-size: 14px;
 		font-variant-numeric: tabular-nums;
-		color: rgb(236 232 224 / 0.55);
+		color: rgb(236 232 224 / 0.8);
 	}
 	.frame {
 		position: relative;
@@ -897,15 +917,14 @@
 		place-items: center;
 		min-height: 0;
 		padding: 0 64px;
+		container-type: size;
 	}
 	/* The stage has the shape of what is shown (the crop, or the whole image in the crop tool) and is as
 	   large as fits; the layer inside holds the whole image and everything placed on it. */
 	.stage {
-		--max-w: calc(100vw - 128px);
-		--max-h: calc(100vh - 136px);
 		position: relative;
 		aspect-ratio: var(--r);
-		width: min(var(--max-w), calc(var(--max-h) * var(--r)));
+		width: min(100cqw, calc(100cqh * var(--r)));
 		line-height: 0;
 		touch-action: none;
 		user-select: none;
@@ -1115,7 +1134,11 @@
 		place-items: center;
 		cursor: pointer;
 	}
-	.nav:hover {
+	.nav:disabled {
+		opacity: 0.35;
+		cursor: default;
+	}
+	.nav:hover:not(:disabled) {
 		background: rgb(255 255 255 / 0.14);
 	}
 	.nav.prev { left: 12px; }
@@ -1229,15 +1252,15 @@
 		line-height: 1.5;
 		white-space: pre-wrap;
 	}
-	.hastags .stage {
-		--max-h: calc(100vh - 176px);
-	}
 	@media (max-width: 640px) {
+		.tools .tool { min-height: 44px; padding: 0 8px; }
+		.tools .tool:not(.icon) svg { display: none; }
+		.tools .icon { width: 44px; }
 		.frame { padding: 0 8px; }
-		.stage { --max-w: calc(100vw - 16px); --max-h: calc(100vh - 180px); }
-		.hastags .stage { --max-h: calc(100vh - 220px); }
 		.tagbar { justify-content: flex-start; }
-		.nav { display: none; }
+		.nav { position: static; transform: none; }
+		.pager { align-self: center; }
+		.pager ~ .hint { display: none; }
 		footer { flex-direction: column; align-items: stretch; }
 		.zoombar { align-self: center; }
 		.actions { justify-content: flex-end; flex-wrap: wrap; }
