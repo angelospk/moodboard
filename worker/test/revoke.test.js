@@ -188,4 +188,19 @@ describe('revocation: the 60 s bound counts from the confirmation request, also 
 		const first = await run(BOARD, n, { accept: 'application/json' });
 		expect(maxAge(first.res)).toBeLessThanOrEqual(TTL - 2);
 	});
+
+	it('a per-image confirmation that took longer than TTL confirms nothing', async () => {
+		const n = net();
+		await run(URL1, n); // copy stored
+		n.clock.t += (TTL + 1) * 1000;
+		n.state.board = () => new Response('{}', { status: 404 }); // board route gone: per-image fallback
+		const slowSrc = n.state.src;
+		n.state.src = async () => {
+			n.clock.t += (TTL + 1) * 1000;
+			return slowSrc();
+		};
+		n.state.origin = () => new Response('gone', { status: 404 });
+		const out = await run(URL1, n);
+		expect(out.res.status).toBe(404);
+	});
 });

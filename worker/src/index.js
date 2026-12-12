@@ -193,7 +193,8 @@ async function resolveOne(env, pathname, fetch, now) {
 	}
 	if (!res.ok) return null;
 	try {
-		return cleanSrc(await res.json(), at);
+		const src = cleanSrc(await res.json(), at);
+		return src && now() - at < TTL * 1000 ? src : null; // expired while awaited: confirms nothing
 	} catch {
 		return null;
 	}
