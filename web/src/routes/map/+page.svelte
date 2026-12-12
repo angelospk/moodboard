@@ -19,6 +19,7 @@
 		copyInspiration,
 		createInspiration,
 		getInspiration,
+		listSourceProjectNames,
 		deleteInspiration,
 		updateInspiration,
 		imageUrls,
@@ -57,7 +58,7 @@
 	import Toasts, { type Toast } from './Toasts.svelte';
 	import Icon from './Icon.svelte';
 	import ShareMenu from './ShareMenu.svelte';
-	import { CARD_GAP, isTyping, resultIds, searchText, tagStats, viewerList, zoneColors } from './board.js';
+	import { CARD_GAP, isTyping, resultIds, scopeCounts, searchText, tagStats, viewerList, zoneColors } from './board.js';
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
@@ -85,7 +86,16 @@
 		return [...[...pendingRows.values()].filter((r) => !known.has(r.id)), ...data.inspirations];
 	});
 	const itemsById = $derived(new Map(items.map((i) => [i.id, i])));
-	const sourceProjects = $derived(sourceProjectNames(items));
+	/** Source projects for the panel's autocomplete: this map's rows, plus every project's names, asked
+	 *  once when a panel first opens (the map holds one project's rows). */
+	let otherSources = $state.raw<string[]>([]);
+	const sourceProjects = $derived([...new Set([...sourceProjectNames(items), ...otherSources])]);
+	let sourcesAsked = false;
+	$effect(() => {
+		if (!panelOpen || sourcesAsked) return;
+		sourcesAsked = true;
+		listSourceProjectNames(data.pb).then((n) => (otherSources = n), () => {});
+	});
 	/** Blob URLs of images added in this session, by inspiration id. */
 	let localUrls = $state.raw<Record<string, string>>({});
 	/** Image URLs of rows that arrived live (added on another device), by image path. */
@@ -182,14 +192,13 @@
 	const colors = $derived(zoneColors(tagCounts.map((t) => t.tag)));
 
 	const options = $derived.by(() => {
-		const per = new Map<string | null, number>();
-		for (const i of items) per.set(i.project_id, (per.get(i.project_id) ?? 0) + 1);
+		const per = scopeCounts(data.positionsScope, data.counts, items);
 		return [
-			{ id: 'all', name: t('common.allProjects'), count: items.length },
+			{ id: 'all', name: t('common.allProjects'), count: Object.values(per).reduce((a, b) => a + b, 0) },
 			...data.projects
 				.filter((p) => !p.archived || p.id === project)
-				.map((p) => ({ id: p.id, name: p.name, count: per.get(p.id) ?? 0 })),
-			{ id: 'none', name: t('common.noProject'), count: per.get(null) ?? 0 }
+				.map((p) => ({ id: p.id, name: p.name, count: per[p.id] ?? 0 })),
+			{ id: 'none', name: t('common.noProject'), count: per[''] ?? 0 }
 		];
 	});
 
@@ -487,7 +496,8 @@
 
 	/** A similar image was pressed in the panel: open it here, switching project or level if needed. */
 	async function pickSimilar(id: string) {
-		const it = items.find((i) => i.id === id);
+		// The map holds one project's rows: an image of another project is asked for by id.
+		const it = items.find((i) => i.id === id) ?? (await getInspiration(data.pb, id).catch(() => null));
 		if (!it) return void goto(`/i/${id}`);
 		const shown = project === 'all' || (project === 'none' ? it.project_id === null : it.project_id === project);
 		if (!shown) {

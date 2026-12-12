@@ -1,7 +1,8 @@
 import { invalidate } from '$app/navigation';
+import { redirect } from '@sveltejs/kit';
 import type { PageLoad } from './$types.js';
 import { swrLoad } from '#lib/datacache.js';
-import { fileToken, imageUrls, listInspirations, listProjects, loadPositions, userTags } from '#lib/inspirations.js';
+import { fileToken, imageUrls, listInspirations, listProjects, loadPositions, projectCounts, userTags } from '#lib/inspirations.js';
 
 export const load: PageLoad = async ({ parent, depends, url }) => {
 	depends('moodboard:data');
@@ -27,18 +28,22 @@ export const load: PageLoad = async ({ parent, depends, url }) => {
 	let error: string | null = null;
 	let projects: Awaited<ReturnType<typeof listProjects>> = [];
 	let inspirations: Awaited<ReturnType<typeof listInspirations>> = [];
+	let counts: Record<string, number> = {};
 	try {
-		({ projects, inspirations } = await swrLoad(
-			`rows:${uid}`,
+		// Only the open project's rows; the project menu takes its numbers from one small count request.
+		({ projects, inspirations, counts } = await swrLoad(
+			`rows:${uid}:${scope}`,
 			async () => {
-				const [p, i] = await Promise.all([listProjects(pb), listInspirations(pb)]);
-				return { projects: p, inspirations: i };
+				const [p, i, c] = await Promise.all([listProjects(pb), listInspirations(pb, scope), scope === 'all' ? {} : projectCounts(pb).catch(() => ({}))]);
+				return { projects: p, inspirations: i, counts: c };
 			},
 			refresh
 		));
 	} catch (e) {
 		error = e instanceof Error ? e.message : String(e);
 	}
+	// A link to a project that is gone (deleted, another account) opens every project instead.
+	if (!error && scope !== 'all' && scope !== 'none' && !projects.some((p) => p.id === scope)) redirect(307, '/map');
 
 	// Full-size URLs (the side panel); the board asks for thumbnails itself. A failed token only drops
 	// the images: it must not hide the rows.
@@ -48,6 +53,7 @@ export const load: PageLoad = async ({ parent, depends, url }) => {
 	return {
 		projects,
 		inspirations,
+		counts,
 		urls,
 		tags,
 		positions,

@@ -44,6 +44,7 @@ func Register(app core.App) {
 		g := se.Router.Group("/api/mb")
 		g.Bind(apis.RequireAuth("users"))
 		g.GET("/tags", handleTags)
+		g.GET("/projects/counts", handleProjectCounts)
 		g.POST("/suggest", handleSuggest)
 		g.POST("/inspirations/{id}/suggest", handleSuggestStored)
 		g.POST("/inspirations/{id}/note", handleAppendNote)

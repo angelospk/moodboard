@@ -63,6 +63,7 @@ lasts one hour.
 | Route | Purpose |
 |---|---|
 | `GET /api/mb/tags` | the user's tags, most used first |
+| `GET /api/mb/projects/counts` | images per project for the project list; `""` = inbox |
 | `POST /api/mb/inspirations/{id}/note` | append to a note in one transaction |
 | `POST /api/mb/inspirations/{id}/copy` | duplicate an inspiration and its file into a project |
 | `POST /api/mb/positions` | upsert node positions of one map |
@@ -222,7 +223,7 @@ go run . serve
 # web app, against the local backend
 cd web
 npm ci
-VITE_PB_URL=http://127.0.0.1:8090 npm run dev
+PB_URL=http://127.0.0.1:8090 npm run dev   # one source for the app and app.html: web/src/env.ts
 
 # extension (load extension/.output/chrome-mv3 with "Load unpacked")
 cd extension

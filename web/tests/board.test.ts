@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ZONE_GAP, carryPlaces, fitView, gapBetween, layoutTargets, resultIds, sameLayout, separateFrom, viewerList, zoneBox, type CardNode, type Rect } from '../src/routes/map/board';
+import { ZONE_GAP, carryPlaces, scopeCounts, fitView, gapBetween, layoutTargets, resultIds, sameLayout, separateFrom, viewerList, zoneBox, type CardNode, type Rect } from '../src/routes/map/board';
 import type { Inspiration } from '../src/lib/types';
 
 const overlaps = (a: Rect, b: Rect, gap = ZONE_GAP) =>
@@ -276,5 +276,26 @@ describe('resultIds (what a search and a highlighted tag leave, in stepping orde
 
 	it('an empty answer is an empty list, not null', () => {
 		expect(resultIds(view, { matches: new Set(), ranked: null, tag: null })).toEqual([]);
+	});
+});
+
+describe('scopeCounts', () => {
+	const rows = (...ids: (string | null)[]) => ids.map((project_id) => ({ project_id }));
+
+	it("counts every loaded row in the 'all' scope ('' = inbox)", () => {
+		expect(scopeCounts('all', { p1: 9 }, rows('p1', 'p1', null, 'p2'))).toEqual({ p1: 2, '': 1, p2: 1 });
+	});
+
+	it('takes the server counts and the exact count of the loaded project', () => {
+		// p1 is on screen: a row was added since the server counted; a live row of p2 is not counted twice.
+		expect(scopeCounts('p1', { p1: 2, p2: 5, '': 1 }, rows('p1', 'p1', 'p1', 'p2'))).toEqual({ p1: 3, p2: 5, '': 1 });
+	});
+
+	it("puts the inbox count under '' in the 'none' scope", () => {
+		expect(scopeCounts('none', { '': 4, p1: 1 }, rows(null))).toEqual({ '': 1, p1: 1 });
+	});
+
+	it('gives 0 for a loaded project whose rows are all gone', () => {
+		expect(scopeCounts('p1', { p1: 2 }, [])).toEqual({ p1: 0 });
 	});
 });

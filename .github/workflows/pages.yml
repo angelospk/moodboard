@@ -39,8 +39,7 @@ jobs:
 
       - name: Build
         working-directory: web
-        env:
-          VITE_PB_URL: https://moodboard-api.haroldpoi.dev
+        # The API address defaults to production (web/src/env.ts); set PB_URL to build for another.
         run: npm run build
 
       - uses: actions/upload-pages-artifact@v3

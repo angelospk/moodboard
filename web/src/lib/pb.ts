@@ -1,10 +1,11 @@
 // The PocketBase client of the browser app. Auth lives in localStorage (the SDK's LocalAuthStore), so
 // a signed-in user stays signed in across visits; the SDK refreshes the token on use.
 import PocketBase from 'pocketbase';
+import { PB_URL as API_URL } from '$app/env/public';
 import { acceptLanguage } from './i18n.js';
 import { noteWrite } from './datacache.js';
 
-export const PB_URL: string = import.meta.env.VITE_PB_URL || 'https://moodboard-api.haroldpoi.dev';
+export const PB_URL: string = API_URL;
 
 /** Make a client. Auto-cancellation is off: the app runs parallel requests to the same endpoint. */
 export function createClient(url = PB_URL): PocketBase {

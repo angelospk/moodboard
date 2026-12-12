@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
 	import { t } from '#lib/i18n.js';
 	// Read-only view of a public board: the owner's layout, images and what the owner chose to show.
 	// Nothing here writes: the board gets no client, no save flag and no editing callbacks, and the server has no write route.
@@ -30,8 +29,6 @@
 	/** Only http(s) sources become links (a javascript: URL would run here). */
 	const sourceHost = $derived(hostOf(selected?.source_url));
 
-	// Drop the thumbnails app.html started early: the cards hold their own copies by now.
-	onMount(() => () => void delete (globalThis as { __mbThumbs?: unknown }).__mbThumbs);
 
 	// A click on a card opens it full screen (a visitor cannot edit, so there is no panel).
 	// The arrows step only through the opened card's zone tag, until the visitor picks another chip.

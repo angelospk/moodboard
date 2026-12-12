@@ -507,6 +507,18 @@ export function isTyping(target: EventTarget | null): boolean {
 	return !['checkbox', 'radio', 'range', 'button', 'submit', 'reset', 'file', 'color'].includes(input.type);
 }
 
+/** Images per project for the project menu ('' = inbox): the server's counts, except the loaded
+ *  scope, whose rows are on screen and exact ('all': every project). */
+export function scopeCounts(scope: string, server: Record<string, number>, rows: Pick<Inspiration, 'project_id'>[]): Record<string, number> {
+	const key = scope === 'none' ? '' : scope;
+	const out: Record<string, number> = scope === 'all' ? {} : { ...server, [key]: 0 };
+	for (const r of rows) {
+		const k = r.project_id ?? '';
+		if (scope === 'all' || k === key) out[k] = (out[k] ?? 0) + 1;
+	}
+	return out;
+}
+
 /** Tags of the cards in view with how many cards carry each, most used first, then by name. */
 export function tagStats(items: Inspiration[]): { tag: string; count: number }[] {
 	const count = new Map<string, number>();

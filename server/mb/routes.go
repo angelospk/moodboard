@@ -40,6 +40,23 @@ func handleTags(e *core.RequestEvent) error {
 	return e.JSON(http.StatusOK, tags)
 }
 
+// handleProjectCounts answers how many images the user has per project id ("" = no project, the inbox).
+func handleProjectCounts(e *core.RequestEvent) error {
+	var rows []struct {
+		P string `db:"p"`
+		N int    `db:"n"`
+	}
+	if err := e.App.DB().NewQuery(`SELECT COALESCE(project_id, '') AS p, count(*) AS n FROM inspirations
+		WHERE user_id = {:uid} GROUP BY 1`).Bind(dbx.Params{"uid": e.Auth.Id}).All(&rows); err != nil {
+		return e.InternalServerError("", err)
+	}
+	out := make(map[string]int, len(rows))
+	for _, r := range rows {
+		out[r.P] = r.N
+	}
+	return e.JSON(http.StatusOK, out)
+}
+
 // AppendNote adds text to an inspiration's note in one transaction (no lost update).
 func AppendNote(app core.App, userId, id, text string) (*core.Record, error) {
 	text = strings.TrimSpace(text)

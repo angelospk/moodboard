@@ -166,10 +166,16 @@ export async function deleteProject(pb: PocketBase, id: string): Promise<void> {
 	}
 }
 
-/** All of the user's inspirations, newest first. */
-export async function listInspirations(pb: PocketBase): Promise<Inspiration[]> {
-	const rows = await pb.collection('inspirations').getFullList({ sort: '-created_at,id' });
+/** The user's inspirations, newest first: every row (no scope, 'all'), the inbox ('none') or one project. */
+export async function listInspirations(pb: PocketBase, scope = 'all'): Promise<Inspiration[]> {
+	const filter = scope === 'all' ? undefined : scope === 'none' ? 'project_id = ""' : pb.filter('project_id = {:p}', { p: scope });
+	const rows = await pb.collection('inspirations').getFullList({ sort: '-created_at,id', filter });
 	return rows.map(toInspiration);
+}
+
+/** How many images the user has per project id ('' = inbox). */
+export async function projectCounts(pb: PocketBase): Promise<Record<string, number>> {
+	return pb.send('/api/mb/projects/counts', {});
 }
 
 /** The source projects in use, for autocomplete: most used first. Reads one small column only. */
@@ -565,11 +571,6 @@ export async function deleteInspiration(pb: PocketBase, id: string): Promise<voi
 		if ((e as { status?: number }).status === 404) throw new Error(t('err.imageNotFound'));
 		throw new Error(t('err.delete', { msg: msg(e) }));
 	}
-}
-
-/** Append text to an inspiration's note on the server (atomic). */
-export async function appendNote(pb: PocketBase, id: string, text: string): Promise<{ id: string; note: string }> {
-	return pb.send(`/api/mb/inspirations/${encodeURIComponent(id)}/note`, { method: 'POST', body: { text } });
 }
 
 /** Sign up with an invite code, then sign in. */

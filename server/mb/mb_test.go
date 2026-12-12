@@ -226,6 +226,26 @@ func TestCustomRoutes(t *testing.T) {
 		t.Fatalf("bob tags: got %d %s", code, out)
 	}
 
+	// Images per project for the project list; "" is the inbox (no project). Only the user's own.
+	_, _ = e.upload(aTok, map[string]string{"user_id": alice.Id, "project_id": p.Id})
+	if code, out := e.req("GET", "/api/mb/projects/counts", "", nil, ""); code != 401 {
+		t.Fatalf("counts without auth: want 401, got %d %s", code, out)
+	}
+	counts := func(tok string) map[string]int {
+		code, out := e.req("GET", "/api/mb/projects/counts", tok, nil, "")
+		var m map[string]int
+		if code != 200 || json.Unmarshal([]byte(out), &m) != nil || m == nil {
+			t.Fatalf("counts: got %d %s", code, out)
+		}
+		return m
+	}
+	if m := counts(aTok); len(m) != 2 || m[""] != 2 || m[p.Id] != 1 {
+		t.Fatalf("alice counts: %v", m)
+	}
+	if m := counts(bTok); len(m) != 0 {
+		t.Fatalf("bob counts: %v", m)
+	}
+
 	if code, _ := e.json("POST", "/api/mb/inspirations/"+a.Id+"/note", bTok, map[string]any{"text": "x"}); code != 404 {
 		t.Fatalf("bob appends: want 404, got %d", code)
 	}
