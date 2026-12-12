@@ -15,7 +15,7 @@ const mem = new Map<string, unknown>();
 /** Serialized JSON string per key, avoiding double JSON.stringify and redundant localStorage writes. */
 const rawMem = new Map<string, string>();
 const fresh = new Map<string, unknown>();
-/** The refresh of each key whose newer data no load has taken yet (see refreshLate). */
+/** The refresh of each key whose newer data came in the background since the last navigation. */
 const late = new Map<string, () => void>();
 const checkedAt = new Map<string, number>();
 const seenGen = new Map<string, number>();
@@ -101,7 +101,6 @@ export async function swrLoad<T>(key: string, fetcher: () => Promise<T>, refresh
 	else if (fresh.has(key)) {
 		const v = fresh.get(key) as T;
 		fresh.delete(key);
-		late.delete(key);
 		return v;
 	}
 	const cached = forced ? undefined : (read(key) as T | undefined);
@@ -149,12 +148,12 @@ export async function swrLoad<T>(key: string, fetcher: () => Promise<T>, refresh
 }
 
 /** After a navigation: SvelteKit drops an invalidate made while a navigation was loading (a redirect,
- *  a first load), so a newer answer that no load has taken asks for its refresh again, once. */
+ *  a first load), even after its load took the newer data, so each refresh asked for since the last
+ *  navigation runs once more. The repeat load takes the rows from the cache. */
 export function refreshLate(): void {
-	for (const [key, refresh] of late) {
-		late.delete(key);
-		if (fresh.has(key)) refresh();
-	}
+	const runs = new Set(late.values());
+	late.clear();
+	for (const refresh of runs) refresh();
 }
 
 /** The next load of every key waits for the server (call it before invalidating after a change). */

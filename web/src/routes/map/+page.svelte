@@ -459,7 +459,9 @@
 	let sheetTall = $state(false);
 
 	const selIndex = $derived(selectedId ? filtered.findIndex((i) => i.id === selectedId) : -1);
-	const selected = $derived(selIndex >= 0 ? filtered[selIndex] : null);
+	/** The panel's image. One that left the view while open (moved to another project, filtered out)
+	 *  stays in the panel until it is closed, so its pending edits keep their retry. */
+	const selected = $derived(selIndex >= 0 ? filtered[selIndex] : selectedId ? (itemsById.get(selectedId) ?? null) : null);
 
 	/** What a search and a highlighted tag leave, in stepping order (best first for a search by
 	 *  meaning); null when neither narrows the view. The board dims the rest, so it keeps its shape. */

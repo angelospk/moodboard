@@ -14,6 +14,7 @@
 	import SourceProjectField from '#lib/components/SourceProjectField.svelte';
 	import ChatSearch from '#lib/components/ChatSearch.svelte';
 	import { tick, untrack } from 'svelte';
+	import { beforeNavigate, goto } from '$app/navigation';
 	import { Autosaver, type SaveState } from '#lib/autosave.js';
 	interface Props {
 		pb: PocketBase;
@@ -141,6 +142,27 @@
 		alive = false;
 	});
 
+	const unsaved = () => status === 'pending' || status === 'saving' || status === 'error';
+
+	// Leaving the page holds until the edits are stored; on failure it asks first.
+	let leaving = false;
+	beforeNavigate((nav) => {
+		if (leaving || nav.type === 'leave' || !unsaved()) return;
+		nav.cancel();
+		const to = nav.to?.url;
+		void saver.flush().then(async (ok) => {
+			if (!to || !(ok || confirm(t('panel.leaveConfirm')))) return;
+			leaving = true;
+			await goto(to).finally(() => (leaving = false));
+		});
+	});
+
+	function onBeforeUnload(e: BeforeUnloadEvent) {
+		if (!unsaved()) return;
+		void saver.flush();
+		e.preventDefault();
+	}
+
 	export async function close() {
 		if (busy) return;
 		const target = id;
@@ -156,8 +178,10 @@
 	/** Move to another project (or the Inbox) at once: the map may drop the card from view. */
 	function move(value: string) {
 		projectId = value;
+		const target = id;
 		change('project_id', value || null);
-		void saver.flush().then((ok) => ok && onmoved?.(value || null));
+		// Told once the project is stored, also when newer edits (typed meanwhile) are still pending.
+		void saver.flush().then(() => saver.dirtyKeys(target).has('project_id') || onmoved?.(value || null));
 	}
 
 	function setLevel(l: Level) {
@@ -252,7 +276,7 @@
 	});
 </script>
 
-<svelte:window onpagehide={() => void saver.flush()} />
+<svelte:window onbeforeunload={onBeforeUnload} onpagehide={() => void saver.flush()} />
 
 <section class="panel" aria-label={t('panel.aria')}>
 	<header>
@@ -370,7 +394,7 @@
 			<div class="field">
 				<span class="lbl">{t('colors.title')}</span>
 				<div class="swatches">
-					{#each item.colors as c (c)}<span class="sw" style:background={c} title={c} role="img" aria-label={c}></span>{/each}
+					{#each item.colors as c, i (i)}<span class="sw" style:background={c} title={c} role="img" aria-label={c}></span>{/each}
 				</div>
 			</div>
 		{/if}

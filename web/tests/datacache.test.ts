@@ -319,13 +319,31 @@ describe('refreshLate', () => {
 		expect(refreshed).toBe(2);
 	});
 
-	it('does nothing when a load already took the newer data', async () => {
+	it('also when a load took the newer data (SvelteKit may have dropped that load), from the cache', async () => {
 		store.setItem('mb:data:k', JSON.stringify({ a: 1 }));
 		let refreshed = 0;
+		const refresh = () => refreshed++;
 		const f = source({ a: 2 });
-		await swrLoad('k', f, () => refreshed++, now);
+		await swrLoad('k', f, refresh, now);
 		await tick();
-		expect(await swrLoad('k', f, () => refreshed++, now)).toEqual({ a: 2 });
+		expect(await swrLoad('k', f, refresh, now)).toEqual({ a: 2 });
+		refreshLate();
+		expect(refreshed).toBe(2);
+		expect(await swrLoad('k', f, refresh, now)).toEqual({ a: 2 });
+		expect(f.calls).toBe(1);
+		refreshLate();
+		expect(refreshed).toBe(2);
+	});
+
+	it('runs a refresh shared by several keys once', async () => {
+		store.setItem('mb:data:a', JSON.stringify(1));
+		store.setItem('mb:data:b', JSON.stringify(1));
+		let refreshed = 0;
+		const refresh = () => refreshed++;
+		await swrLoad('a', source(2), refresh, now);
+		await swrLoad('b', source(2), refresh, now);
+		await tick();
+		refreshed = 0;
 		refreshLate();
 		expect(refreshed).toBe(1);
 	});
