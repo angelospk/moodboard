@@ -139,3 +139,53 @@ describe('revocation: no cached copy outlives TTL after the board goes private',
 		expect(Number(hit.res.headers.get('cache-control').split('=')[1])).toBeLessThanOrEqual(TTL);
 	});
 });
+
+describe('revocation: the 60 s bound counts from the confirmation request, also in browsers', () => {
+	const URL1 = `${FILE}?w=2048&v=${V1}`;
+	const maxAge = (res) => Number(res.headers.get('cache-control').match(/max-age=(\d+)/)[1]);
+
+	it('a copy served on a 59 s old confirmation lets the browser keep it at most 1 s', async () => {
+		const n = net();
+		await run(URL1, n); // confirms the board at t0
+		n.clock.t += 59_000;
+		const hit = await run(URL1, n);
+		expect(hit.res.headers.get('x-cache')).toBe('HIT');
+		expect(maxAge(hit.res)).toBeLessThanOrEqual(1);
+	});
+
+	it('a slow confirmation is dated from when it was asked, not when it answered', async () => {
+		const n = net();
+		const slow = n.state.board;
+		n.state.board = async () => {
+			n.clock.t += 2_000; // the board call takes 2 s
+			return slow();
+		};
+		const asked = n.clock.t;
+		await run(URL1, n);
+		n.state.board = slow;
+		n.clock.t = asked + TTL * 1000 + 500; // 60.5 s after the question, 58.5 s after the answer
+		n.calls.length = 0;
+		await run(URL1, n);
+		expect(n.calls.map((c) => c.url)).toContain(BOARD_SRC); // expired: asked again
+	});
+
+	it('a miss gives the browser only what is left of the confirmation', async () => {
+		const n = net();
+		await run(`${ORIGIN}/api/mb/public/proj1/files/ins9?w=480&v=${V1}`, n).catch(() => {});
+		n.clock.t += 50_000; // board answer is 50 s old
+		const miss = await run(`${FILE}?w=480&v=${V1}`, n);
+		expect(miss.res.headers.get('x-cache')).toBe('MISS');
+		expect(maxAge(miss.res)).toBeLessThanOrEqual(10);
+	});
+
+	it('the board JSON is dated from the request to the origin', async () => {
+		const n = net();
+		const BOARD = `${ORIGIN}/api/mb/public/proj1`;
+		n.state.origin = async () => {
+			n.clock.t += 2_000;
+			return new Response('{"title":"x"}', { status: 200, headers: { 'content-type': 'application/json' } });
+		};
+		const first = await run(BOARD, n, { accept: 'application/json' });
+		expect(maxAge(first.res)).toBeLessThanOrEqual(TTL - 2);
+	});
+});

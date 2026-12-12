@@ -164,19 +164,24 @@ function toOrigin(originUrl, request) {
  *  path and do not cache": no secret, an error, a timeout, a missing version, and also the resolver's
  *  404, which is the same answer for a private board and for a backend whose secret differs. The old
  *  path asks the origin again and settles it (404 for a private board, the file for a public one). */
-async function resolveKey(env, pathname, fetch) {
+async function resolveKey(env, pathname, fetch, now) {
 	if (!env.RESOLVE_SECRET) return null;
-	return resolveOne(env, pathname, fetch);
+	return resolveOne(env, pathname, fetch, now);
 }
 
-const cleanSrc = (src) => {
+/** `at` is when the origin was asked (ms): the confirmation is good for TTL seconds from then. */
+const cleanSrc = (src, at) => {
 	if (!src || typeof src !== 'object') return null;
 	const { key, thumb, ver } = src;
 	if (typeof ver !== 'string' || !VERSION.test(ver)) return null;
-	return { key: cleanKey(key) ? key : '', thumb: cleanKey(thumb) ? thumb : '', ver };
+	return { key: cleanKey(key) ? key : '', thumb: cleanKey(thumb) ? thumb : '', ver, at };
 };
 
-async function resolveOne(env, pathname, fetch) {
+/** Seconds a browser may keep what a confirmation asked at `at` allowed: never past TTL from the question. */
+export const permitLeft = (at, now) => Math.max(0, TTL - Math.ceil((now() - at) / 1000));
+
+async function resolveOne(env, pathname, fetch, now) {
+	const at = now();
 	let res;
 	try {
 		res = await fetch(`${env.ORIGIN}${pathname}/src`, {
@@ -188,7 +193,7 @@ async function resolveOne(env, pathname, fetch) {
 	}
 	if (!res.ok) return null;
 	try {
-		return cleanSrc(await res.json());
+		return cleanSrc(await res.json(), at);
 	} catch {
 		return null;
 	}
@@ -209,6 +214,7 @@ function fetchBoardSrc(env, project, fetch, st, now) {
 	let p = st.inflight.get(project);
 	if (p) return p;
 	p = (async () => {
+		const at = now(); // dated from the question: a slow answer must not stretch the TTL bound
 		try {
 			const res = await fetch(`${env.ORIGIN}/api/mb/public/${project}/src`, {
 				headers: { 'x-mb-resolve': env.RESOLVE_SECRET },
@@ -217,8 +223,9 @@ function fetchBoardSrc(env, project, fetch, st, now) {
 			if (!res.ok) return null;
 			const map = await res.json();
 			if (!map || typeof map !== 'object' || Array.isArray(map)) return null;
-			st.done.set(project, { map, at: now() });
-			return map;
+			const entry = { map, at };
+			st.done.set(project, entry);
+			return entry;
 		} catch {
 			return null;
 		}
@@ -234,14 +241,15 @@ function fetchBoardSrc(env, project, fetch, st, now) {
 async function resolveViaBoard(env, pathname, fetch, cache, now) {
 	if (!env.RESOLVE_SECRET) return null;
 	const parts = FILE_PARTS.exec(pathname);
-	if (!parts || !cache) return resolveOne(env, pathname, fetch);
+	if (!parts || !cache) return resolveOne(env, pathname, fetch, now);
 	const [, project, id] = parts;
 	const st = boardState(cache);
-	const known = st.done.get(project);
-	let map = known && now() - known.at < TTL * 1000 ? known.map : null;
-	if (!map) map = await fetchBoardSrc(env, project, fetch, st, now);
-	if (map && Object.hasOwn(map, id)) return cleanSrc(map[id]);
-	return resolveOne(env, pathname, fetch);
+	const fresh = (e) => (e && now() - e.at < TTL * 1000 ? e : null);
+	let entry = fresh(st.done.get(project));
+	// An answer that expired while it was awaited (slow origin) confirms nothing.
+	if (!entry) entry = fresh(await fetchBoardSrc(env, project, fetch, st, now));
+	if (entry && Object.hasOwn(entry.map, id)) return cleanSrc(entry.map[id], entry.at);
+	return resolveOne(env, pathname, fetch, now);
 }
 
 /** Resize the stored file in the image bucket. Null unless the resizer really ran and returned an image
@@ -266,10 +274,10 @@ async function resizeFromBucket(env, where, target, accept, fetch) {
 /** Store a 200 answer under key, with the time it was stored. The Cache API drops an entry when its
  *  max-age ends (measured: the copy was gone at 60 s), so max-age is STALE here; ageOf() and TTL decide
  *  what is still fresh. */
-function store(cache, key, body, type, now, stale = STALE) {
+function store(cache, key, body, type, at, stale = STALE) {
 	return cache.put(
 		key,
-		new Response(body, { status: 200, headers: { 'content-type': type, 'cache-control': `public, max-age=${stale}`, 'x-stored-at': String(now()) } })
+		new Response(body, { status: 200, headers: { 'content-type': type, 'cache-control': `public, max-age=${stale}`, 'x-stored-at': String(at) } })
 	);
 }
 
@@ -284,21 +292,24 @@ async function handleBoard(request, originUrl, key, ctx, { fetch, cache, now }) 
 			const copy = hit.clone();
 			refresh(key, ctx, async () => {
 				await markServed(cache, key, copy);
+				const at = now();
 				const res = await get();
-				if (res.status === 200) await store(cache, key, res.body, res.headers.get('content-type') || 'application/json', now);
+				if (res.status === 200) await store(cache, key, res.body, res.headers.get('content-type') || 'application/json', at);
 				else if (res.status === 404) await cache.delete(key);
 			});
 			return boardForBrowser(hit.body, type, 0);
 		}
 	}
+	const at = now(); // the copy is dated from the question, so a slow answer does not stretch TTL
 	const res = await get();
 	if (res.status !== 200) return res; // private, unknown or failing: as the VPS said, never stored
 	const type = res.headers.get('content-type') || 'application/json';
-	ctx.waitUntil(store(cache, key, res.clone().body, type, now));
-	return boardForBrowser(res.body, type, TTL);
+	ctx.waitUntil(store(cache, key, res.clone().body, type, at));
+	return boardForBrowser(res.body, type, permitLeft(at, now));
 }
 
 export async function handle(request, env, ctx, { fetch, cache, now = Date.now }) {
+	const started = now();
 	const url = new URL(request.url);
 	// Always the configured API host, never a host taken from the request.
 	const originUrl = env.ORIGIN + url.pathname + url.search;
@@ -320,7 +331,7 @@ export async function handle(request, env, ctx, { fetch, cache, now = Date.now }
 	const hasValidVer = typeof reqVer === 'string' && VERSION.test(reqVer);
 	const ttl = hasValidVer ? VERSIONED_TTL : TTL;
 	const stale = hasValidVer ? VERSIONED_STALE : STALE;
-	let where = hasValidVer ? undefined : await resolveKey(env, url.pathname, fetch);
+	let where = hasValidVer ? undefined : await resolveKey(env, url.pathname, fetch, now);
 	const keyVer = hasValidVer ? reqVer : where?.ver;
 	const key = keyVer ? keyFor(keyVer) : null;
 	let hit = key ? await cache.match(key) : null;
@@ -335,7 +346,7 @@ export async function handle(request, env, ctx, { fetch, cache, now = Date.now }
 		const age = ageOf(hit, now);
 		const type = hit.headers.get('content-type');
 		if (age < ttl) {
-			if (acceptsType(accept, type)) return forBrowser(hit.body, type, Math.min(ttl - age, TTL), 'HIT');
+			if (acceptsType(accept, type)) return forBrowser(hit.body, type, Math.min(ttl - age, permitLeft(where.at, now)), 'HIT');
 			return fetch(originUrl); // stored type is not decodable by this client: plain file
 		}
 		if (age < stale && unserved(hit) && acceptsType(accept, type)) {
@@ -347,7 +358,7 @@ export async function handle(request, env, ctx, { fetch, cache, now = Date.now }
 				if (!current || current.ver !== keyVer) return void (await cache.delete(key));
 				const out = await render(env, originUrl, target, accept, fetch, current);
 				if (out.gone) await cache.delete(key);
-				else if (usable(out.res, accept)) await store(cache, key, out.res.body, out.res.headers.get('content-type') || 'application/octet-stream', now, stale);
+				else if (usable(out.res, accept)) await store(cache, key, out.res.body, out.res.headers.get('content-type') || 'application/octet-stream', now(), stale);
 			});
 			return forBrowser(hit.body, type, 0, 'STALE');
 		}
@@ -376,8 +387,10 @@ export async function handle(request, env, ctx, { fetch, cache, now = Date.now }
 	const out = await pending;
 	if (out.gone) return out.gone.clone(); // private or unknown: never cached, no retry
 	if (out.buf === null) return fetch(originUrl); // the resizer failed or type unusable: serve plain (stripped) file
-	if (storeKey) ctx.waitUntil(store(cache, storeKey, out.buf, out.type, now, stale));
-	return forBrowser(out.buf, out.type, TTL, 'MISS');
+	if (storeKey) ctx.waitUntil(store(cache, storeKey, out.buf, out.type, now(), stale));
+	// The browser may keep it only while the confirmation behind it holds (the origin itself decided on
+	// the old path, during this request).
+	return forBrowser(out.buf, out.type, permitLeft(where ? where.at : started, now), 'MISS');
 }
 
 /** Is this a copy worth storing: a 200 image the client can decode? */
