@@ -1,0 +1,68 @@
+# Unification plan (plan A), 2026-12-12
+
+Source: Astra report `/home/harold/work/moodboard-astra-2026-12-12/REPORT.md` (§3 gaps, §5 simplification,
+§6 screens, §8 checks). Owner (Angelos) approved plan A on 2026-12-12 with these product decisions:
+
+- **Project opens on the Map, as now.** No new grid-first view. Unify underneath.
+- **Revocation within 60 s, fail closed.** Done in U0.
+- **Inbox.** Saving with no project chosen (extension, paste) puts the image in "Εισερχόμενα" (Inbox) =
+  inspirations with an empty `project_id`. The save form shows the most recent project with "Αλλαγή";
+  choosing nothing means Inbox.
+- Defaults for the other report questions: share shows "as the visitor sees it" first; sources hidden on
+  cropped items; AI acts only on request (find similar / suggest groups), shows ≤3 candidates, allows an
+  empty result, and asks before it changes a tag or text.
+
+## Rules for every step
+
+- Branch `unify/uN-<name>` from `main`; tests first; one step = one merge to `main` + deploy.
+- Gates: `npm test --prefix web`, `npm run check --prefix web`, `npm test --prefix worker`,
+  `go -C server test ./...`; Codex review via agent-bridge (max 2 rounds); CodeRabbit
+  (`coderabbit --agent --base-commit <base>`; on rate limit, skip and run later on the combined range).
+- Proof in a headless browser against a local build with synthetic data; before/after video for visible
+  changes. No production writes except the deploy itself. Deploy: web = push to `main` (Pages);
+  Worker = `cd worker && npx wrangler deploy`; backend = `server/deploy.sh`.
+- Prefer removal. Each step must shrink or hold the line count of the area it touches.
+
+## Status
+
+| Step | What | State |
+|---|---|---|
+| Slice | Viewer prev/next + counter on narrow screens, Close fits at 320 px | done, `d35b57f` |
+| U0 | Worker: cached public image only after board confirmed ≤60 s; browser max-age ≤ what is left | done, `e29c98f`, deployed. CodeRabbit pending (rate limit) |
+| U1 | One board read model for owner and guest | todo |
+| U2 | Map loads one project, not the whole library; one API-URL source | todo |
+| U3 | Image sizes: 480 map, ≤2048 viewer, 4096 only on zoom/loupe | todo |
+| U4 | One save form, one editor, one TagInput; Sources = a filter; Inbox | todo |
+| U5 | AI off the main path, on request; MCP and 3D out of main nav | todo |
+
+## Steps
+
+**U1 — one board read model.** `routes/map/+page.svelte` (owner, 1679 lines) and `routes/s/[id]/+page.svelte`
+(guest, 287) both feed `routes/map/Board.svelte` (2070) and compute view state (viewStep, group selection,
+positions) twice; the guest passes an anonymous client and no-op callbacks. Make one loader in `web/src/lib`
+that returns the same shape for both roles (owner: PocketBase, filtered by project; guest: public JSON), one
+derived-state module for cards/groups/positions/order, and give Board optional owner actions instead of
+no-op callbacks. Done when both pages use the same module, duplicated logic is deleted, all tests pass, and
+a browser run shows the same board as owner and guest.
+
+**U2 — load one project.** `map/+page.ts` calls `listInspirations()` → `getFullList` for the whole library.
+Load the current project plus a project list with counts; "search everywhere" asks separately. Replace the
+API URL / thumbnail preload copy in `web/src/app.html` with one build-time source. Done when opening a
+project makes one data request for that project only (trace proves it) and cold open is not slower.
+
+**U3 — image sizes.** `ImageViewer.svelte` (~154–160) prefetches 4096 after 450 ms without any zoom (Astra
+recorded 480 → 2048 → 4096 idle). Rule: map 480, viewer ≤2048, 4096 only when the user zooms or uses the
+loupe; HD swap keeps the same point (±1 CSS px) with a visible "HD" cue. Done when an idle viewer trace has
+zero 4096 requests and a zoom trace has one.
+
+**U4 — one form, one editor.** QuickAdd + `/new`, InspirationPanel + `/i/[id]`, two TagInputs = 2,362 lines;
+target 1,100–1,450. Old links open the shared form/editor with the same id. Extension shares tag rules and
+payload. `/sources` becomes a filter (keep the URL as a redirect). Add Inbox (empty `project_id`) per the
+decision above. Done when the old routes redirect, the line target holds, and save → edit → reopen works
+from home, map and extension payload in a browser run.
+
+**U5 — AI on request.** Concepts: grouping uses existing vectors on GET; naming sends ≤3 thumbnails per
+group that needs a name, only when the user asks; weak fits (<0.35) go to a "Για έλεγχο" group with a
+"Δεν ταιριάζει" action; show cost per job from real logs. ProjectSummary refresh is manual. MCP and 3D leave
+the main navigation. Done when opening a ready group makes zero model calls (test) and the UI shows no AI
+control until asked.
