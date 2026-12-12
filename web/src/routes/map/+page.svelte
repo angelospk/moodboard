@@ -1003,6 +1003,8 @@
 	async function onLive(e: RecordSubscription<RecordModel>) {
 		// The map holds one project's rows: a row of another project is left out, unless it is shown
 		// (it moved away: the update hides it).
+		// The cached rows (and tags) are now old, of this project or another: the next load asks the server.
+		forceNextLoad();
 		const scope = data.positionsScope;
 		const own = scope === 'all' || (e.record.project_id || 'none') === scope;
 		if (!own && !itemsById.has(e.record.id)) return;
@@ -1010,8 +1012,6 @@
 		const next = applyEvent(items, e);
 		if (next === items) return;
 		items = next;
-		// The cached rows (and tags) are now old: the next page load asks the server.
-		forceNextLoad();
 		if (e.action === 'delete' && selectedId === e.record.id) select(null);
 		// A new row, or one that moved into this project: its image url is not known yet.
 		if (e.action !== 'delete' && !data.urls[e.record.image] && !liveUrls[e.record.image]) {
