@@ -1,6 +1,7 @@
 package mb
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
+	"github.com/pocketbase/pocketbase/tools/filesystem"
 )
 
 // EmbedConfig is the setup of the image embedder (Gemini embedContent). The key stays on the server.
@@ -72,15 +74,18 @@ type Embedder struct {
 	client *http.Client
 	queue  chan string
 	stop   chan struct{}
+	ctx    context.Context
+	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
 	qMu     sync.Mutex
 	inQueue map[string]struct{} // queued OR currently being processed (prevents concurrent duplicate embeds)
 	requeue map[string]struct{} // file replaced while already in-flight: re-enqueue once current run ends
 
-	mu     sync.Mutex
-	used   map[string]int // "<kind>|<user id>|<UTC date>" -> calls today
-	qcache map[string]qCacheEntry
+	mu      sync.Mutex
+	used    map[string]int // "<kind>|<user id>|<UTC date>" -> calls today
+	lastDay string
+	qcache  map[string]qCacheEntry
 }
 
 // embedders lets the routes and MCP tools find the embedder of their app.
@@ -118,12 +123,15 @@ func EnableEmbeddings(app core.App, cfg EmbedConfig) *Embedder {
 	if cfg.RetryDelay == 0 {
 		cfg.RetryDelay = 5 * time.Second
 	}
+	ctx, cancel := context.WithCancel(context.Background())
 	m := &Embedder{
 		app:     app,
 		cfg:     cfg,
 		client:  newAIHTTPClient(60 * time.Second),
 		queue:   make(chan string, embedQueueDepth),
 		stop:    make(chan struct{}),
+		ctx:     ctx,
+		cancel:  cancel,
 		inQueue: map[string]struct{}{},
 		requeue: map[string]struct{}{},
 		used:    map[string]int{},
@@ -173,6 +181,7 @@ func EnableEmbeddings(app core.App, cfg EmbedConfig) *Embedder {
 	})
 	app.Cron().MustAdd("mbEmbedBackfill", "7 * * * *", func() { m.Backfill() })
 	app.OnTerminate().BindFunc(func(e *core.TerminateEvent) error {
+		m.cancel()
 		close(m.stop)
 		m.wg.Wait()
 		return e.Next()
@@ -271,9 +280,19 @@ func (m *Embedder) hasBudget(kind, uid string, limit int) bool {
 }
 
 func (m *Embedder) take(kind, uid string, limit int) bool {
+	today := time.Now().UTC().Format("2006-01-02")
+	k := kind + "|" + uid + "|" + today
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	k := m.day(kind, uid)
+	if m.lastDay != today {
+		suffix := "|" + today
+		for key := range m.used {
+			if !strings.HasSuffix(key, suffix) {
+				delete(m.used, key)
+			}
+		}
+		m.lastDay = today
+	}
 	if m.used[k] >= limit {
 		return false
 	}
@@ -362,12 +381,13 @@ func (m *Embedder) embedOne(id string) error {
 	if !m.consents(uid) || name == "" || !m.needs(r) {
 		return nil
 	}
-	img, err := m.readThumb(r)
+	raw, err := m.readThumbBytes(r)
 	if err != nil {
 		return err
 	}
 	basis := basisOf(r)
-	if img, err = viewOf(img, r); err != nil {
+	img, err := viewOfBytes(raw, r)
+	if err != nil {
 		return err
 	}
 	// Reading the thumbnail can wait for the shared slot: ask for the consent again just before the upload.
@@ -377,7 +397,7 @@ func (m *Embedder) embedOne(id string) error {
 	if !m.take("img", uid, m.cfg.DailyLimit) {
 		return errAILimit
 	}
-	vec, err := m.embed([]any{
+	vec, err := m.embed(m.ctx, []any{
 		map[string]any{"text": "title: none | text: "},
 		map[string]any{"inline_data": map[string]any{"mime_type": img.mime, "data": img.b64}},
 	})
@@ -406,8 +426,41 @@ func (m *Embedder) embedOne(id string) error {
 	return m.app.Save(f)
 }
 
-// readThumb reads the 480 px thumbnail (the model needs no more) and checks its type.
-func (m *Embedder) readThumb(r *core.Record) (aiImage, error) { return thumbImage(m.app, r, m.stop) }
+// readThumbBytes reads the 480 px thumbnail bytes (making it first if missing).
+func (m *Embedder) readThumbBytes(r *core.Record) ([]byte, error) {
+	fsys, err := m.app.NewFilesystem()
+	if err != nil {
+		return nil, err
+	}
+	defer fsys.Close()
+	return thumbBytesFS(fsys, r, m.stop)
+}
+
+// thumbBytesFS reads the record's 480 px thumbnail bytes using an already-opened filesystem.
+// It tries a direct read first (1 R2 GET when present), falling back to ensureThumbFS if missing.
+func thumbBytesFS(fsys *filesystem.System, r *core.Record, done <-chan struct{}) ([]byte, error) {
+	key := thumbKeyOf(r)
+	rd, err := fsys.GetReader(key)
+	if err != nil {
+		if _, err := ensureThumbFS(fsys, r, done); err != nil {
+			return nil, err
+		}
+		rd, err = fsys.GetReader(key)
+		if err != nil {
+			return nil, err
+		}
+	}
+	defer rd.Close()
+	b, err := io.ReadAll(io.LimitReader(rd, suggestMaxBytes+1))
+	if err != nil || len(b) > suggestMaxBytes {
+		return nil, errors.New("thumbnail unreadable or too large")
+	}
+	mt := http.DetectContentType(b)
+	if mt != "image/png" && mt != "image/jpeg" && mt != "image/webp" {
+		return nil, fmt.Errorf("%w: type %s not sent to the model", errEmbedSkip, mt)
+	}
+	return b, nil
+}
 
 // thumbImage reads the record's 480 px thumbnail (making it first) for a model call. A type the
 // models do not read gives errEmbedSkip.
@@ -417,17 +470,9 @@ func thumbImage(app core.App, r *core.Record, done <-chan struct{}) (aiImage, er
 		return aiImage{}, err
 	}
 	defer fsys.Close()
-	if _, err := ensureThumbFS(fsys, r, done); err != nil {
-		return aiImage{}, err
-	}
-	rd, err := fsys.GetReader(thumbKeyOf(r))
+	b, err := thumbBytesFS(fsys, r, done)
 	if err != nil {
 		return aiImage{}, err
-	}
-	defer rd.Close()
-	b, err := io.ReadAll(io.LimitReader(rd, suggestMaxBytes+1))
-	if err != nil || len(b) > suggestMaxBytes {
-		return aiImage{}, errors.New("thumbnail unreadable or too large")
 	}
 	img, err := newAIImage(b)
 	if err != nil {
@@ -436,9 +481,14 @@ func thumbImage(app core.App, r *core.Record, done <-chan struct{}) (aiImage, er
 	return img, nil
 }
 
-// EmbedQuery embeds a search text, returning a cached vector for repeated queries of the same user.
+	// EmbedQuery embeds a search text, returning a cached vector for repeated queries of the same user.
 // A cache miss counts one call against the user's daily query budget.
 func (m *Embedder) EmbedQuery(uid, q string) ([]float32, error) {
+	return m.EmbedQueryContext(context.Background(), uid, q)
+}
+
+// EmbedQueryContext is EmbedQuery bound to ctx.
+func (m *Embedder) EmbedQueryContext(ctx context.Context, uid, q string) ([]float32, error) {
 	ck := uid + "|" + m.cfg.Model + "|" + fmt.Sprintf("%d", m.cfg.Dim) + "|" + strings.ToLower(strings.TrimSpace(q))
 	now := time.Now()
 	m.mu.Lock()
@@ -451,7 +501,7 @@ func (m *Embedder) EmbedQuery(uid, q string) ([]float32, error) {
 	if !m.take("query", uid, m.cfg.QueryLimit) {
 		return nil, errAILimit
 	}
-	vec, err := m.embed([]any{map[string]any{"text": "task: search result | query: " + q}})
+	vec, err := m.embed(ctx, []any{map[string]any{"text": "task: search result | query: " + q}})
 	if err != nil {
 		return nil, err
 	}
@@ -473,13 +523,13 @@ func (m *Embedder) EmbedQuery(uid, q string) ([]float32, error) {
 
 // embed sends one Content with the given parts (a single image or text, never several: Gemini would
 // merge them into one vector) and returns the normalized vector.
-func (m *Embedder) embed(parts []any) ([]float32, error) {
+func (m *Embedder) embed(ctx context.Context, parts []any) ([]float32, error) {
 	body, _ := json.Marshal(map[string]any{
 		"content":              map[string]any{"parts": parts},
 		"outputDimensionality": m.cfg.Dim,
 	})
 	url := strings.TrimRight(m.cfg.BaseURL, "/") + "/v1beta/models/" + m.cfg.Model + ":embedContent"
-	out, err := geminiPostRetry(m.client, m.cfg.Key, url, body, m.cfg.RetryDelay)
+	out, err := geminiPostRetry(ctx, m.client, m.cfg.Key, url, body, m.cfg.RetryDelay)
 	if err != nil {
 		return nil, err
 	}

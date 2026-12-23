@@ -8,6 +8,7 @@ import (
 	"image/color"
 	"image/draw"
 	"image/jpeg"
+	"net/http"
 	"sort"
 
 	"github.com/pocketbase/pocketbase/core"
@@ -154,9 +155,37 @@ func viewOf(img aiImage, r *core.Record) (aiImage, error) {
 	if err != nil {
 		return aiImage{}, err
 	}
+	out, unchanged, err := cropAndTrimBytes(raw, r)
+	if err != nil {
+		return aiImage{}, err
+	}
+	if unchanged {
+		return img, nil
+	}
+	return out, nil
+}
+
+// viewOfBytes applies the record's crop and the frame trim directly to raw image bytes, avoiding a
+// base64 encode/decode round-trip.
+func viewOfBytes(raw []byte, r *core.Record) (aiImage, error) {
+	mt := http.DetectContentType(raw)
+	if mt != "image/png" && mt != "image/jpeg" && mt != "image/webp" {
+		return aiImage{}, fmt.Errorf("type %s not sent to the model", mt)
+	}
+	out, unchanged, err := cropAndTrimBytes(raw, r)
+	if err != nil {
+		return aiImage{}, err
+	}
+	if unchanged {
+		return aiImage{mime: mt, b64: base64.StdEncoding.EncodeToString(raw)}, nil
+	}
+	return out, nil
+}
+
+func cropAndTrimBytes(raw []byte, r *core.Record) (aiImage, bool, error) {
 	src, _, err := image.Decode(bytes.NewReader(raw))
 	if err != nil {
-		return img, nil // the model may still read it
+		return aiImage{}, true, nil // the model may still read it
 	}
 	b := src.Bounds()
 	rect := b
@@ -176,7 +205,7 @@ func viewOf(img aiImage, r *core.Record) (aiImage, error) {
 	}
 	rect = trimFrame(sub)
 	if rect == b {
-		return img, nil
+		return aiImage{}, true, nil
 	}
 	// Flatten on white: JPEG has no alpha.
 	out := image.NewRGBA(image.Rect(0, 0, rect.Dx(), rect.Dy()))
@@ -184,9 +213,9 @@ func viewOf(img aiImage, r *core.Record) (aiImage, error) {
 	draw.Draw(out, out.Bounds(), src, rect.Min, draw.Over)
 	var buf bytes.Buffer
 	if err := jpeg.Encode(&buf, out, &jpeg.Options{Quality: viewJPEGq}); err != nil {
-		return aiImage{}, err
+		return aiImage{}, false, err
 	}
-	return aiImage{mime: "image/jpeg", b64: base64.StdEncoding.EncodeToString(buf.Bytes())}, nil
+	return aiImage{mime: "image/jpeg", b64: base64.StdEncoding.EncodeToString(buf.Bytes())}, false, nil
 }
 
 // cropped is a view of part of an image, with the part's own bounds.

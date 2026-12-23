@@ -35,10 +35,13 @@ type Labeler struct {
 	cfg    AIConfig
 	client *http.Client
 	queue  chan string
+	ctx    context.Context
+	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
-	mu   sync.Mutex
-	used map[string]int // "<user id>|<UTC date>" -> calls today
+	mu      sync.Mutex
+	used    map[string]int // "<user id>|<UTC date>" -> calls today
+	lastDay string
 
 	slots chan struct{} // concurrent /suggest requests (each holds up to a few MB while it runs)
 }
@@ -67,9 +70,11 @@ func EnableAI(app core.App, cfg AIConfig) *Labeler {
 	if cfg.RetryDelay == 0 {
 		cfg.RetryDelay = 5 * time.Second
 	}
+	ctx, cancel := context.WithCancel(context.Background())
 	l := &Labeler{
 		app: app, cfg: cfg, client: newAIHTTPClient(60 * time.Second),
-		queue: make(chan string, 64), used: map[string]int{}, slots: make(chan struct{}, suggestSlots),
+		queue: make(chan string, 64), ctx: ctx, cancel: cancel,
+		used: map[string]int{}, slots: make(chan struct{}, suggestSlots),
 	}
 	for i := 0; i < labelWorkers; i++ {
 		go func() {
@@ -86,6 +91,11 @@ func EnableAI(app core.App, cfg AIConfig) *Labeler {
 		if u, err := app.FindRecordById("users", e.Record.GetString("user_id")); err == nil && u.GetBool("ai_enabled") {
 			l.enqueue(e.Record.Id)
 		}
+		return e.Next()
+	})
+	app.OnTerminate().BindFunc(func(e *core.TerminateEvent) error {
+		l.cancel()
+		l.wg.Wait()
 		return e.Next()
 	})
 	return l
@@ -116,9 +126,19 @@ func (l *Labeler) hasBudget(uid string) bool {
 
 // take counts one call against the user's daily budget.
 func (l *Labeler) take(uid string) bool {
-	k := uid + "|" + time.Now().UTC().Format("2006-01-02")
+	today := time.Now().UTC().Format("2006-01-02")
+	k := uid + "|" + today
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.lastDay != today {
+		suffix := "|" + today
+		for key := range l.used {
+			if !strings.HasSuffix(key, suffix) {
+				delete(l.used, key)
+			}
+		}
+		l.lastDay = today
+	}
 	if l.used[k] >= l.cfg.DailyLimit {
 		return false
 	}
@@ -127,7 +147,10 @@ func (l *Labeler) take(uid string) bool {
 }
 
 func (l *Labeler) process(id string) {
-	if err := l.label(id); err != nil {
+	if l.ctx.Err() != nil {
+		return
+	}
+	if err := l.label(id); err != nil && !errors.Is(err, context.Canceled) {
 		l.app.Logger().Warn("ai labeling skipped", "inspiration", id, "error", err.Error())
 	}
 }
@@ -154,7 +177,7 @@ func (l *Labeler) label(id string) error {
 	if err != nil {
 		return err
 	}
-	level, tags, err := l.suggest(uid, img)
+	level, tags, err := l.suggest(l.ctx, uid, img)
 	if err != nil {
 		return err
 	}
@@ -175,7 +198,7 @@ var (
 
 // suggest asks the model about one image of user uid. It returns the user's level id (or "") and up
 // to aiMaxTags cleaned tags. It counts one call against the user's daily budget.
-func (l *Labeler) suggest(uid string, img aiImage) (string, []string, error) {
+func (l *Labeler) suggest(ctx context.Context, uid string, img aiImage) (string, []string, error) {
 	if !l.take(uid) {
 		return "", nil, errAILimit
 	}
@@ -188,7 +211,7 @@ func (l *Labeler) suggest(uid string, img aiImage) (string, []string, error) {
 	if len(known) > 80 {
 		known = known[:80]
 	}
-	ans, err := l.ask(img, names, known)
+	ans, err := l.ask(ctx, img, names, known)
 	if err != nil {
 		return "", nil, err
 	}
@@ -216,21 +239,32 @@ func (l *Labeler) suggest(uid string, img aiImage) (string, []string, error) {
 
 type aiImage struct{ mime, b64 string }
 
-// readImage prepares a stored inspiration image for Gemini vision. Small files (<= 256 KB) are read
-// directly; larger originals use their 480 px thumbnail so megabytes of pixels never cross the uplink.
+// readImage prepares a stored inspiration image for Gemini vision. It reads the 480 px thumbnail
+// directly when present (one storage GET, no full-file download). When no thumbnail exists yet,
+// small files (<= 256 KB) are read directly; larger originals create and read their thumbnail.
 func (l *Labeler) readImage(r *core.Record) (aiImage, error) {
 	fsys, err := l.app.NewFilesystem()
 	if err != nil {
 		return aiImage{}, err
 	}
 	defer fsys.Close()
-	rd, err := fsys.GetReader(r.BaseFilesPath() + "/" + r.GetString("image"))
+	if trd, err := fsys.GetReader(thumbKeyOf(r)); err == nil {
+		tb, rerr := io.ReadAll(io.LimitReader(trd, suggestMaxBytes+1))
+		trd.Close()
+		if rerr == nil && len(tb) <= suggestMaxBytes {
+			if img, ierr := newAIImage(tb); ierr == nil {
+				return img, nil
+			}
+		}
+	}
+	origKey := r.BaseFilesPath() + "/" + r.GetString("image")
+	rd, err := fsys.GetReader(origKey)
 	if err != nil {
 		return aiImage{}, err
 	}
 	if rd.Size() > aiThumbThreshold {
 		rd.Close()
-		if _, err := ensureThumbFS(fsys, r, nil); err == nil {
+		if _, err := ensureThumbFS(fsys, r, l.ctx.Done()); err == nil {
 			if trd, err := fsys.GetReader(thumbKeyOf(r)); err == nil {
 				tb, rerr := io.ReadAll(io.LimitReader(trd, suggestMaxBytes+1))
 				trd.Close()
@@ -241,7 +275,7 @@ func (l *Labeler) readImage(r *core.Record) (aiImage, error) {
 				}
 			}
 		}
-		rd, err = fsys.GetReader(r.BaseFilesPath() + "/" + r.GetString("image"))
+		rd, err = fsys.GetReader(origKey)
 		if err != nil {
 			return aiImage{}, err
 		}
@@ -263,7 +297,7 @@ func newAIImage(b []byte) (aiImage, error) {
 	return aiImage{mime: mt, b64: base64.StdEncoding.EncodeToString(b)}, nil
 }
 
-func (l *Labeler) ask(img aiImage, levels, known []string) (aiAnswer, error) {
+func (l *Labeler) ask(ctx context.Context, img aiImage, levels, known []string) (aiAnswer, error) {
 	prompt := "You label inspiration images saved by an architect. Look at the image and answer in JSON.\n" +
 		"level: the one level that fits best, exactly as written. Levels: " + strings.Join(levels, ", ") + ".\n" +
 		"tags: at most 5 short, lowercase tags (one or two words, same language as the user's tags). " +
@@ -274,7 +308,7 @@ func (l *Labeler) ask(img aiImage, levels, known []string) (aiAnswer, error) {
 	if len(levels) > 0 {
 		levelSchema["enum"] = levels
 	}
-	text, err := l.generateJSON([]any{
+	text, err := l.generateJSON(ctx, []any{
 		map[string]any{"text": prompt},
 		map[string]any{"inline_data": map[string]any{"mime_type": img.mime, "data": img.b64}},
 	}, map[string]any{
@@ -284,7 +318,7 @@ func (l *Labeler) ask(img aiImage, levels, known []string) (aiAnswer, error) {
 			"tags":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "maxItems": aiMaxTags},
 		},
 		"required": []string{"level", "tags"},
-	})
+	}, 256)
 	if err != nil {
 		return aiAnswer{}, err
 	}
@@ -297,16 +331,22 @@ func (l *Labeler) ask(img aiImage, levels, known []string) (aiAnswer, error) {
 
 // generateJSON sends one user turn (text and image parts) to the model and returns the text of its
 // answer, which the response schema forces to be JSON.
-func (l *Labeler) generateJSON(parts []any, schema map[string]any) (string, error) {
+func (l *Labeler) generateJSON(ctx context.Context, parts []any, schema map[string]any, maxOutputTokens int) (string, error) {
+	genCfg := map[string]any{
+		"responseMimeType":   "application/json",
+		"responseJsonSchema": schema,
+		"mediaResolution":    "MEDIA_RESOLUTION_LOW",
+		"thinkingConfig":     map[string]any{"thinkingLevel": "low"},
+	}
+	if maxOutputTokens > 0 {
+		genCfg["maxOutputTokens"] = maxOutputTokens
+	}
 	body, _ := json.Marshal(map[string]any{
-		"contents": []any{map[string]any{"parts": parts}},
-		"generationConfig": map[string]any{
-			"responseMimeType":   "application/json",
-			"responseJsonSchema": schema,
-		},
+		"contents":         []any{map[string]any{"parts": parts}},
+		"generationConfig": genCfg,
 	})
 	url := strings.TrimRight(l.cfg.BaseURL, "/") + "/v1beta/models/" + l.cfg.Model + ":generateContent"
-	out, err := geminiPostRetry(l.client, l.cfg.Key, url, body, l.cfg.RetryDelay)
+	out, err := geminiPostRetry(ctx, l.client, l.cfg.Key, url, body, l.cfg.RetryDelay)
 	if err != nil {
 		return "", err
 	}
@@ -326,28 +366,46 @@ func (l *Labeler) generateJSON(parts []any, schema map[string]any) (string, erro
 }
 
 // geminiPostRetry sends a request and, after a network error, 429 or 5xx, one more time after delay.
-func geminiPostRetry(client *http.Client, key, url string, body []byte, delay time.Duration) (out []byte, err error) {
+func geminiPostRetry(ctx context.Context, client *http.Client, key, url string, body []byte, delay time.Duration) (out []byte, err error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	for attempt := 0; attempt < 2; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if attempt > 0 {
-			time.Sleep(delay)
+			timer := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, ctx.Err()
+			case <-timer.C:
+			}
 		}
 		var retry bool
-		if out, retry, err = geminiPost(client, key, url, body); err == nil || !retry {
+		if out, retry, err = geminiPost(ctx, client, key, url, body); err == nil || !retry {
 			break
 		}
 	}
 	return out, err
 }
 
-// geminiPost sends one request. retry is true for a network error, 429 and 5xx.
-func geminiPost(client *http.Client, key, url string, body []byte) (out []byte, retry bool, err error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+// geminiPost sends one request. retry is true for a network error, 429 and 5xx (unless ctx is done).
+func geminiPost(ctx context.Context, client *http.Client, key, url string, body []byte) (out []byte, retry bool, err error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	req, _ := http.NewRequestWithContext(reqCtx, http.MethodPost, url, bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("x-goog-api-key", key) // header, not ?key=, so it never lands in a log
 	res, err := client.Do(req)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, false, ctx.Err()
+		}
 		return nil, true, errors.New("request failed") // the error text can hold the URL; keep it short
 	}
 	defer res.Body.Close()
@@ -392,10 +450,12 @@ func handleSuggest(e *core.RequestEvent) error {
 	if err != nil {
 		return e.BadRequestError("not an image", nil)
 	}
-	level, tags, err := l.suggest(e.Auth.Id, img)
+	level, tags, err := l.suggest(e.Request.Context(), e.Auth.Id, img)
 	switch {
 	case errors.Is(err, errAILimit):
 		return e.Error(http.StatusTooManyRequests, "daily limit reached", nil)
+	case errors.Is(err, context.Canceled):
+		return nil
 	case err != nil:
 		e.App.Logger().Warn("ai suggest failed", "error", err.Error())
 		return e.Error(http.StatusBadGateway, "model failed", nil)
@@ -431,10 +491,12 @@ func handleSuggestStored(e *core.RequestEvent) error {
 		e.App.Logger().Warn("ai suggest: stored image unreadable", "inspiration", r.Id, "error", err.Error())
 		return e.Error(http.StatusBadGateway, "image not readable", nil)
 	}
-	level, tags, err := l.suggest(e.Auth.Id, img)
+	level, tags, err := l.suggest(e.Request.Context(), e.Auth.Id, img)
 	switch {
 	case errors.Is(err, errAILimit):
 		return e.Error(http.StatusTooManyRequests, "daily limit reached", nil)
+	case errors.Is(err, context.Canceled):
+		return nil
 	case err != nil:
 		e.App.Logger().Warn("ai suggest failed", "inspiration", r.Id, "error", err.Error())
 		return e.Error(http.StatusBadGateway, "model failed", nil)

@@ -1,6 +1,8 @@
 package mb
 
 import (
+	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -118,6 +120,90 @@ func handleConcepts(e *core.RequestEvent) error {
 
 // ---- grouping ----
 
+// conceptsCache caches the base clustering result (before stored names) so GET /concepts and
+// POST /concepts/name avoid re-running k-means when the user's vectors, pins and crops haven't changed.
+type conceptsCacheKey struct {
+	uid     string
+	project string
+	k       int
+	idxGen  uint64
+	dim     int
+	hash    [32]byte
+}
+
+type conceptsCacheEntry struct {
+	key      conceptsCacheKey
+	ans      conceptsAnswer
+	lastUsed uint64
+}
+
+const conceptsCacheMax = 16
+
+var conceptsCache = struct {
+	sync.Mutex
+	clock uint64
+	items []conceptsCacheEntry
+}{}
+
+func getConceptsCached(key conceptsCacheKey) (conceptsAnswer, bool) {
+	conceptsCache.Lock()
+	defer conceptsCache.Unlock()
+	for i := range conceptsCache.items {
+		if conceptsCache.items[i].key == key {
+			conceptsCache.clock++
+			conceptsCache.items[i].lastUsed = conceptsCache.clock
+			e := &conceptsCache.items[i]
+			out := e.ans
+			out.Groups = make([]conceptGroup, len(e.ans.Groups))
+			copy(out.Groups, e.ans.Groups)
+			return out, true
+		}
+	}
+	return conceptsAnswer{}, false
+}
+
+func putConceptsCached(key conceptsCacheKey, ans conceptsAnswer) {
+	cp := ans
+	cp.Groups = make([]conceptGroup, len(ans.Groups))
+	copy(cp.Groups, ans.Groups)
+	for i := range cp.Groups {
+		cp.Groups[i].Name = ""
+		cp.Groups[i].Why = ""
+	}
+	cp.AI = false
+	cp.Tokens = 0
+
+	conceptsCache.Lock()
+	defer conceptsCache.Unlock()
+	conceptsCache.clock++
+	for i := range conceptsCache.items {
+		if conceptsCache.items[i].key == key {
+			conceptsCache.items[i].ans = cp
+			conceptsCache.items[i].lastUsed = conceptsCache.clock
+			return
+		}
+	}
+	ent := conceptsCacheEntry{key: key, ans: cp, lastUsed: conceptsCache.clock}
+	if len(conceptsCache.items) < conceptsCacheMax {
+		conceptsCache.items = append(conceptsCache.items, ent)
+		return
+	}
+	oldest := 0
+	for i := 1; i < len(conceptsCache.items); i++ {
+		if conceptsCache.items[i].lastUsed < conceptsCache.items[oldest].lastUsed {
+			oldest = i
+		}
+	}
+	conceptsCache.items[oldest] = ent
+}
+
+func indexGenOf(uid string) uint64 {
+	idxCache.RLock()
+	g := idxCache.gen[uid]
+	idxCache.RUnlock()
+	return g
+}
+
 // computeConcepts groups the user's images of the project ("" = all) and reads the stored names.
 func computeConcepts(app core.App, user *core.Record, project string, k int, ai bool) (*conceptsAnswer, error) {
 	a := &conceptsAnswer{AI: ai, Groups: []conceptGroup{}, Unplaced: []string{}, Pending: []string{}}
@@ -126,42 +212,77 @@ func computeConcepts(app core.App, user *core.Record, project string, k int, ai 
 		return a, nil
 	}
 	a.Enabled = true
+	genBefore := indexGenOf(user.Id)
 	var rows []struct {
 		Id        string `db:"id"`
-		Project   string `db:"project"`
 		GroupWith string `db:"group_with"`
 		Crop      string `db:"crop"`
 	}
-	err := app.DB().NewQuery(`SELECT id, COALESCE(project_id, '') AS project, COALESCE(group_with, '') AS group_with,
-		COALESCE(crop, '') AS crop FROM inspirations WHERE user_id = {:u} AND image != '' ORDER BY id`).Bind(dbx.Params{"u": user.Id}).All(&rows)
-	if err != nil {
+	var q *dbx.Query
+	if project != "" {
+		q = app.DB().NewQuery(`SELECT id, COALESCE(group_with, '') AS group_with,
+			COALESCE(crop, '') AS crop FROM inspirations WHERE user_id = {:u} AND project_id = {:p} AND image != '' ORDER BY id`).
+			Bind(dbx.Params{"u": user.Id, "p": project})
+	} else {
+		q = app.DB().NewQuery(`SELECT id, COALESCE(group_with, '') AS group_with,
+			COALESCE(crop, '') AS crop FROM inspirations WHERE user_id = {:u} AND image != '' ORDER BY id`).
+			Bind(dbx.Params{"u": user.Id})
+	}
+	if err := q.All(&rows); err != nil {
 		return nil, err
 	}
+	h := sha256.New()
+	for _, r := range rows {
+		h.Write([]byte(r.Id))
+		h.Write([]byte{0})
+		h.Write([]byte(r.GroupWith))
+		h.Write([]byte{0})
+		h.Write([]byte(r.Crop))
+		h.Write([]byte{1})
+	}
+	var sum [32]byte
+	h.Sum(sum[:0])
+	ck := conceptsCacheKey{
+		uid:     user.Id,
+		project: project,
+		k:       k,
+		idxGen:  genBefore,
+		dim:     emb.cfg.Dim,
+		hash:    sum,
+	}
+	if cached, ok := getConceptsCached(ck); ok {
+		cached.AI = ai
+		if cached.K > 0 {
+			if err := applyStoredNames(app, user.Id, project, cached.Groups); err != nil {
+				return nil, err
+			}
+		}
+		return &cached, nil
+	}
+
 	// The vectors are read after the rows, and each vector carries the view it was made from: a
 	// vector of an older crop is pending even while the cached index lags behind the database.
 	ix, err := userIdx(app, user.Id)
 	if err != nil {
 		return nil, err
 	}
+
 	var ids []string
-	var vecs [][]float32
-	pin := map[string]string{}
 	dim := emb.cfg.Dim
+	vecSlab := make([]float32, 0, len(rows)*dim)
+	pin := map[string]string{}
 	ix.mu.RLock()
 	for _, r := range rows {
-		if project != "" && r.Project != project {
-			continue
-		}
-		var v []float32
+		var raw []float32
 		basis := ""
 		if i, found := ix.byID[r.Id]; found {
-			raw := ix.vecAtLocked(i)
-			if len(raw) == dim {
-				v = append([]float32(nil), raw...)
+			v := ix.vecAtLocked(i)
+			if len(v) == dim {
+				raw = v
 			}
 			basis = ix.entries[i].basis
 		}
-		if len(v) == 0 || len(v) != dim {
+		if len(raw) != dim {
 			a.Unplaced = append(a.Unplaced, r.Id)
 			continue
 		}
@@ -169,7 +290,7 @@ func computeConcepts(app core.App, user *core.Record, project string, k int, ai 
 			a.Pending = append(a.Pending, r.Id)
 		}
 		ids = append(ids, r.Id)
-		vecs = append(vecs, v)
+		vecSlab = append(vecSlab, raw...)
 		if r.GroupWith != "" {
 			pin[r.Id] = r.GroupWith
 		}
@@ -177,13 +298,14 @@ func computeConcepts(app core.App, user *core.Record, project string, k int, ai 
 	ix.mu.RUnlock()
 	n := len(ids)
 	if n < conceptMinImages {
+		putConceptsCached(ck, *a)
 		return a, nil
 	}
 	k = max(2, min(k, min(conceptMaxK, n/2)))
 	a.K = k
 
-	z := centred(vecs)
-	assign := kmeans(z, k)
+	z := centredSlab(vecSlab, n, dim)
+	assign := kmeansSlab(z, n, dim, k)
 	pos := make(map[string]int, n)
 	for i, id := range ids {
 		pos[id] = i
@@ -219,6 +341,7 @@ func computeConcepts(app core.App, user *core.Record, project string, k int, ai 
 	for i, g := range group {
 		byGroup[g] = append(byGroup[g], i)
 	}
+	cBuf := make([]float32, dim)
 	for _, mem := range byGroup {
 		if len(mem) == 0 {
 			continue
@@ -232,17 +355,18 @@ func computeConcepts(app core.App, user *core.Record, project string, k int, ai 
 		if len(base) == 0 {
 			base = mem
 		}
-		c := make([]float64, dim)
+		clear(cBuf)
 		for _, i := range base {
-			for j, x := range z[i] {
-				c[j] += x
+			zi := z[i*dim : (i+1)*dim]
+			for j, x := range zi {
+				cBuf[j] += x
 			}
 		}
-		unit(c)
+		unit32(cBuf)
 		g := conceptGroup{Members: make([]conceptMember, 0, len(mem))}
-		best := math.Inf(-1)
+		best := float64(math.Inf(-1))
 		for _, i := range mem {
-			fit := dot(z[i], c)
+			fit := float64(dotProduct(z[i*dim:(i+1)*dim], cBuf))
 			out := pin[ids[i]] == ids[i] // «Δεν ταιριάζει»
 			g.Members = append(g.Members, conceptMember{ID: ids[i], Fit: fit, Pinned: pinned[i], Weak: out || (!pinned[i] && fit < conceptWeakFit)})
 			isCore := false
@@ -274,80 +398,87 @@ func computeConcepts(app core.App, user *core.Record, project string, k int, ai 
 		}
 		return a.Groups[x].Key < a.Groups[y].Key
 	})
+	putConceptsCached(ck, *a)
 	if err := applyStoredNames(app, user.Id, project, a.Groups); err != nil {
 		return nil, err
 	}
 	return a, nil
 }
 
-func dot(a, b []float64) float64 {
-	var s float64
-	for i, x := range a {
-		s += x * b[i]
-	}
-	return s
-}
-
-// unit scales v to length 1 (a zero vector stays zero).
-func unit(v []float64) {
-	n := math.Sqrt(dot(v, v))
+// unit32 scales v to length 1 in-place (a zero vector stays zero).
+func unit32(v []float32) {
+	n := math.Sqrt(float64(dotProduct(v, v)))
 	if n == 0 {
 		return
 	}
+	inv := float32(1 / n)
 	for i := range v {
-		v[i] /= n
+		v[i] *= inv
 	}
 }
 
-// centred returns the unit vectors with their mean removed, and unit again.
-func centred(vecs [][]float32) [][]float64 {
-	dim := len(vecs[0])
-	x := make([][]float64, len(vecs))
+// centredSlab returns unit vectors (in a contiguous n*dim float32 slab) with their mean removed,
+// and unit-normalized again.
+func centredSlab(vecs []float32, n, dim int) []float32 {
+	x := make([]float32, n*dim)
+	copy(x, vecs)
 	mean := make([]float64, dim)
-	for i, v := range vecs {
-		x[i] = make([]float64, dim)
-		for j, f := range v {
-			x[i][j] = float64(f)
-		}
-		unit(x[i])
-		for j, f := range x[i] {
-			mean[j] += f / float64(len(vecs))
+	invN := 1 / float64(n)
+	for i := 0; i < n; i++ {
+		row := x[i*dim : (i+1)*dim]
+		unit32(row)
+		for j, f := range row {
+			mean[j] += float64(f) * invN
 		}
 	}
-	for i := range x {
-		for j := range mean {
-			x[i][j] -= mean[j]
+	mean32 := make([]float32, dim)
+	for j, f := range mean {
+		mean32[j] = float32(f)
+	}
+	for i := 0; i < n; i++ {
+		row := x[i*dim : (i+1)*dim]
+		for j := 0; j < dim; j++ {
+			row[j] -= mean32[j]
 		}
-		unit(x[i])
+		unit32(row)
 	}
 	return x
 }
 
-// kmeans clusters unit vectors by cosine similarity. The seed is fixed, so the same data gives the
-// same answer; it keeps the best of conceptRestarts runs.
-func kmeans(z [][]float64, k int) []int {
-	n := len(z)
+// kmeansSlab clusters n unit vectors (contiguous n*dim float32 slab) by cosine similarity. The seed
+// is fixed, so the same data gives the same answer; it keeps the best of conceptRestarts runs.
+// All scratch buffers are allocated once outside the restart/iteration loops.
+func kmeansSlab(z []float32, n, dim, k int) []int {
 	rng := rand.New(rand.NewPCG(20261209, 7))
-	var best []int
+	best := make([]int, n)
 	bestScore := math.Inf(-1)
+
+	cent := make([]float32, k*dim)
+	sums := make([]float32, k*dim)
+	assign := make([]int, n)
+	prev := make([]int, n)
+	counts := make([]int, k)
+	chosen := make([]int, 0, k)
+	d2 := make([]float64, n)
+
 	for r := 0; r < conceptRestarts; r++ {
-		cent := seedPlusPlus(z, k, rng)
-		assign := make([]int, n)
+		seedPlusPlusSlab(z, n, dim, k, rng, cent, chosen, d2)
 		for i := range assign {
 			assign[i] = -1
 		}
 		for it := 0; it < conceptIters; it++ {
-			prev := append([]int(nil), assign...)
-			for i := range z {
-				bc, bs := 0, math.Inf(-1)
-				for c := range cent {
-					if s := dot(z[i], cent[c]); s > bs {
+			copy(prev, assign)
+			for i := 0; i < n; i++ {
+				zi := z[i*dim : (i+1)*dim]
+				bc, bs := 0, float32(math.Inf(-1))
+				for c := 0; c < k; c++ {
+					if s := dotProduct(zi, cent[c*dim:(c+1)*dim]); s > bs {
 						bc, bs = c, s
 					}
 				}
 				assign[i] = bc
 			}
-			counts := make([]int, k)
+			clear(counts)
 			for _, c := range assign {
 				counts[c]++
 			}
@@ -355,10 +486,11 @@ func kmeans(z [][]float64, k int) []int {
 				if counts[c] > 0 {
 					continue
 				}
-				wi, ws := -1, math.Inf(1)
-				for i := range z {
-					if counts[assign[i]] > 1 {
-						if s := dot(z[i], cent[assign[i]]); s < ws {
+				wi, ws := -1, float32(math.Inf(1))
+				for i := 0; i < n; i++ {
+					ac := assign[i]
+					if counts[ac] > 1 {
+						if s := dotProduct(z[i*dim:(i+1)*dim], cent[ac*dim:(ac+1)*dim]); s < ws {
 							wi, ws = i, s
 						}
 					}
@@ -368,19 +500,19 @@ func kmeans(z [][]float64, k int) []int {
 					assign[wi], counts[c] = c, 1
 				}
 			}
-			sums := make([][]float64, k)
-			for c := range sums {
-				sums[c] = make([]float64, len(z[0]))
-			}
+			clear(sums)
 			for i, c := range assign {
-				for j, x := range z[i] {
-					sums[c][j] += x
+				zi := z[i*dim : (i+1)*dim]
+				sc := sums[c*dim : (c+1)*dim]
+				for j := 0; j < dim; j++ {
+					sc[j] += zi[j]
 				}
 			}
-			for c := range sums {
-				if dot(sums[c], sums[c]) > 0 {
-					unit(sums[c])
-					cent[c] = sums[c]
+			for c := 0; c < k; c++ {
+				sc := sums[c*dim : (c+1)*dim]
+				if dotProduct(sc, sc) > 0 {
+					unit32(sc)
+					copy(cent[c*dim:(c+1)*dim], sc)
 				}
 			}
 			if slices.Equal(prev, assign) { // compared after the repair: identical images converge too
@@ -389,26 +521,27 @@ func kmeans(z [][]float64, k int) []int {
 		}
 		var score float64
 		for i, c := range assign {
-			score += dot(z[i], cent[c])
+			score += float64(dotProduct(z[i*dim:(i+1)*dim], cent[c*dim:(c+1)*dim]))
 		}
 		if score > bestScore {
-			bestScore, best = score, assign
+			bestScore = score
+			copy(best, assign)
 		}
 	}
 	return best
 }
 
-// seedPlusPlus picks k starting centres: the first at random, each next one with a chance that grows
-// with its squared cosine distance to the nearest centre already chosen.
-func seedPlusPlus(z [][]float64, k int, rng *rand.Rand) [][]float64 {
-	n := len(z)
-	chosen := []int{rng.IntN(n)}
-	d2 := make([]float64, n)
+// seedPlusPlusSlab picks k starting centres into cent (k*dim float32 slab): the first at random,
+// each next one with a chance that grows with its squared cosine distance to the nearest centre.
+func seedPlusPlusSlab(z []float32, n, dim, k int, rng *rand.Rand, cent []float32, chosen []int, d2 []float64) {
+	chosen = chosen[:0]
+	chosen = append(chosen, rng.IntN(n))
 	for len(chosen) < k {
 		var total float64
-		last := z[chosen[len(chosen)-1]]
-		for i := range z {
-			d := math.Max(0, 1-dot(z[i], last))
+		lastIdx := chosen[len(chosen)-1]
+		last := z[lastIdx*dim : (lastIdx+1)*dim]
+		for i := 0; i < n; i++ {
+			d := math.Max(0, 1-float64(dotProduct(z[i*dim:(i+1)*dim], last)))
 			d *= d
 			if len(chosen) == 1 || d < d2[i] {
 				d2[i] = d
@@ -426,7 +559,7 @@ func seedPlusPlus(z [][]float64, k int, rng *rand.Rand) [][]float64 {
 			}
 		}
 		if pick < 0 { // all the same, or rounding: the first image not chosen yet
-			for i := range z {
+			for i := 0; i < n; i++ {
 				if !slices.Contains(chosen, i) {
 					pick = i
 					break
@@ -435,11 +568,9 @@ func seedPlusPlus(z [][]float64, k int, rng *rand.Rand) [][]float64 {
 		}
 		chosen = append(chosen, pick)
 	}
-	cent := make([][]float64, k)
 	for c, i := range chosen {
-		cent[c] = append([]float64(nil), z[i]...)
+		copy(cent[c*dim:(c+1)*dim], z[i*dim:(i+1)*dim])
 	}
-	return cent
 }
 
 // ---- names ----
@@ -543,29 +674,119 @@ func handleConceptsName(e *core.RequestEvent) error {
 	if len(todo) == 0 {
 		return e.JSON(http.StatusOK, a)
 	}
+	if !l.hasBudget(e.Auth.Id) {
+		return e.Error(http.StatusTooManyRequests, "daily limit reached", nil)
+	}
+	select {
+	case l.slots <- struct{}{}:
+		defer func() { <-l.slots }()
+	default:
+		return e.Error(http.StatusServiceUnavailable, "busy, try again", nil)
+	}
 
 	// Per group up to conceptThumbs thumbnails, best fit first. A group with no readable image stays unnamed.
+	// Batch-fetch records and open one filesystem; load the first conceptThumbs per group concurrently.
+	recIDs := make([]string, 0, len(todo)*conceptThumbs)
+	seenRec := make(map[string]struct{}, len(todo)*conceptThumbs)
+	for _, gi := range todo {
+		for _, m := range a.Groups[gi].Members {
+			if _, ok := seenRec[m.ID]; !ok {
+				seenRec[m.ID] = struct{}{}
+				recIDs = append(recIDs, m.ID)
+			}
+		}
+	}
+	recsByID := map[string]*core.Record{}
+	if fetched, err := e.App.FindRecordsByIds("inspirations", recIDs); err == nil {
+		for _, r := range fetched {
+			recsByID[r.Id] = r
+		}
+	}
+	fsys, fsErr := e.App.NewFilesystem()
+	if fsErr != nil {
+		return e.InternalServerError("", fsErr)
+	}
+	defer fsys.Close()
+
+	type thumbJob struct {
+		groupIdx int
+		slotIdx  int
+		rec      *core.Record
+	}
+	groupImgs := make([][]aiImage, len(todo))
+	groupOK := make([][]bool, len(todo))
+	var jobs []thumbJob
+	for ti, gi := range todo {
+		limit := min(conceptThumbs, len(a.Groups[gi].Members))
+		groupImgs[ti] = make([]aiImage, limit)
+		groupOK[ti] = make([]bool, limit)
+		for si := 0; si < limit; si++ {
+			if r := recsByID[a.Groups[gi].Members[si].ID]; r != nil {
+				jobs = append(jobs, thumbJob{groupIdx: ti, slotIdx: si, rec: r})
+			}
+		}
+	}
+	done := e.Request.Context().Done()
+	sem := make(chan struct{}, 4)
+	var wg sync.WaitGroup
+	for _, job := range jobs {
+		wg.Add(1)
+		go func(j thumbJob) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-done:
+				return
+			}
+			raw, err := thumbBytesFS(fsys, j.rec, done)
+			if err != nil {
+				return
+			}
+			img, err := viewOfBytes(raw, j.rec)
+			if err != nil {
+				return
+			}
+			groupImgs[j.groupIdx][j.slotIdx] = img
+			groupOK[j.groupIdx][j.slotIdx] = true
+		}(job)
+	}
+	wg.Wait()
+	if e.Request.Context().Err() != nil {
+		return nil
+	}
+
 	var parts []any
 	var named []int
 	sent := 0 // thumbnails sent
-	for _, gi := range todo {
+	for ti, gi := range todo {
 		var imgs []any
-		for _, m := range a.Groups[gi].Members {
-			if len(imgs) == conceptThumbs {
-				break
+		for si, ok := range groupOK[ti] {
+			if ok {
+				img := groupImgs[ti][si]
+				imgs = append(imgs, map[string]any{"inline_data": map[string]any{"mime_type": img.mime, "data": img.b64}})
 			}
-			r, err := e.App.FindRecordById("inspirations", m.ID)
-			if err != nil {
-				continue
+		}
+		// Fallback: if any of the top conceptThumbs failed to decode, scan later members.
+		if len(imgs) < conceptThumbs && len(a.Groups[gi].Members) > conceptThumbs {
+			for _, m := range a.Groups[gi].Members[conceptThumbs:] {
+				if len(imgs) == conceptThumbs {
+					break
+				}
+				r := recsByID[m.ID]
+				if r == nil {
+					continue
+				}
+				raw, err := thumbBytesFS(fsys, r, done)
+				if err != nil {
+					continue
+				}
+				img, err := viewOfBytes(raw, r)
+				if err != nil {
+					continue
+				}
+				imgs = append(imgs, map[string]any{"inline_data": map[string]any{"mime_type": img.mime, "data": img.b64}})
 			}
-			img, err := thumbImage(e.App, r, e.Request.Context().Done())
-			if err != nil {
-				continue
-			}
-			if img, err = viewOf(img, r); err != nil {
-				continue
-			}
-			imgs = append(imgs, map[string]any{"inline_data": map[string]any{"mime_type": img.mime, "data": img.b64}})
 		}
 		if len(imgs) == 0 {
 			continue
@@ -593,8 +814,11 @@ func handleConceptsName(e *core.RequestEvent) error {
 	if !l.take(e.Auth.Id) {
 		return e.Error(http.StatusTooManyRequests, "daily limit reached", nil)
 	}
-	text, tokens, err := l.generateConceptNames(parts)
+	text, tokens, err := l.generateConceptNames(e.Request.Context(), parts)
 	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return nil
+		}
 		e.App.Logger().Warn("concept naming failed", "error", err.Error())
 		return e.Error(http.StatusBadGateway, "model failed", nil)
 	}
@@ -609,14 +833,41 @@ func handleConceptsName(e *core.RequestEvent) error {
 		return e.InternalServerError("", err)
 	}
 	err = e.App.RunInTransaction(func(tx core.App) error {
+		existing, err := tx.FindRecordsByFilter("concept_names", "user_id = {:u} && project = {:p}", "", 0, 0,
+			dbx.Params{"u": e.Auth.Id, "p": project})
+		if err != nil {
+			return err
+		}
+		existingSets := make([]map[string]bool, len(existing))
+		for ei, er := range existing {
+			var mids []string
+			if er.UnmarshalJSONField("members", &mids) == nil {
+				s := make(map[string]bool, len(mids))
+				for _, id := range mids {
+					s[id] = true
+				}
+				existingSets[ei] = s
+			}
+		}
+		deleted := make([]bool, len(existing))
 		for i, gi := range named {
 			g := &a.Groups[gi]
 			g.Name, g.Why = names[i].Name, names[i].Why
 			ids := make([]string, len(g.Members))
+			curSet := make(map[string]bool, len(g.Members))
 			for j, m := range g.Members {
 				ids[j] = m.ID
+				curSet[m.ID] = true
 			}
 			sort.Strings(ids)
+			for ei, es := range existingSets {
+				if !deleted[ei] && len(es) > 0 && jaccard(curSet, es) >= conceptNameJac {
+					deleted[ei] = true
+					if err := tx.Delete(existing[ei]); err != nil {
+						return err
+					}
+				}
+			}
 			rec := core.NewRecord(coll)
 			rec.Set("user_id", e.Auth.Id)
 			rec.Set("project", project)
@@ -661,7 +912,7 @@ func conceptsPrompt(r *http.Request, n int, used []string) string {
 
 // generateConceptNames sends one user turn and returns the text of the answer and the tokens the
 // model reports for the call.
-func (l *Labeler) generateConceptNames(parts []any) (string, int, error) {
+func (l *Labeler) generateConceptNames(ctx context.Context, parts []any) (string, int, error) {
 	body, _ := json.Marshal(map[string]any{
 		"contents": []any{map[string]any{"parts": parts}},
 		"generationConfig": map[string]any{
@@ -672,7 +923,7 @@ func (l *Labeler) generateConceptNames(parts []any) (string, int, error) {
 		},
 	})
 	url := strings.TrimRight(l.cfg.BaseURL, "/") + "/v1beta/models/" + l.cfg.Model + ":generateContent"
-	out, err := geminiPostRetry(l.client, l.cfg.Key, url, body, l.cfg.RetryDelay)
+	out, err := geminiPostRetry(ctx, l.client, l.cfg.Key, url, body, l.cfg.RetryDelay)
 	if err != nil {
 		return "", 0, err
 	}

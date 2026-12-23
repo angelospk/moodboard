@@ -41,21 +41,30 @@
 		let unsubscribe = () => {};
 		void (async () => {
 			await ready();
-			// Renew a still-valid token on open (an expired one cannot be refreshed), so a login lasts
-			// as long as the popup is used now and then. Only a 401 signs out; offline keeps the login.
+			// Drop expired tokens immediately; check non-expired tokens in the background so the UI
+			// opens without waiting for a round trip. Only a 401 for the same session signs out.
 			if (pb.authStore.record && !pb.authStore.isValid) pb.authStore.clear();
 			else if (pb.authStore.record) {
-				try {
-					await pb.collection('users').authRefresh();
-				} catch (error) {
-					if ((error as { status?: number }).status === 401) pb.authStore.clear();
-				}
+				const token = pb.authStore.token;
+				void pb.send<{ token: string; record: AuthRecord }>('/api/collections/users/auth-refresh', {
+					method: 'POST',
+					headers: { Authorization: token },
+				})
+					.then((r) => {
+						if (pb.authStore.token === token) pb.authStore.save(r.token, r.record);
+					})
+					.catch((error) => {
+						if (pb.authStore.token === token && (error as { status?: number }).status === 401) {
+							pb.authStore.clear();
+						}
+					});
 			}
 			user = pb.authStore.record;
 			booting = false;
 			unsubscribe = pb.authStore.onChange(() => {
+				const prevId = user?.id;
 				user = pb.authStore.record;
-				if (user) void refresh();
+				if (user && user.id !== prevId) void refresh();
 			});
 			if (user) void refresh();
 		})();
@@ -79,12 +88,13 @@
 		browser.runtime.reload();
 	}
 
+	let levelsReady: Promise<void> = Promise.resolve();
+
 	async function refresh() {
 		pending = await getPending();
-		await loadProjects();
-		await loadLevels();
-		await loadUserTags();
+		levelsReady = loadLevels();
 		void prefill();
+		await Promise.all([loadProjects(), levelsReady, loadUserTags()]);
 	}
 
 	let prefilling = $state(false);
@@ -99,6 +109,8 @@
 		try {
 			const s = await suggestLabels(current.dataUrl);
 			if (!s || pending !== current) return; // off, failed, or another capture is open now
+			await levelsReady;
+			if (pending !== current) return;
 			if (!level && levels.some((l) => l.id === s.level)) level = s.level as Level;
 			if (!tags.length) tags = s.tags;
 		} finally {

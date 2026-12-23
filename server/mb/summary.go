@@ -1,6 +1,7 @@
 package mb
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -146,6 +147,15 @@ func handleSummaryDraft(e *core.RequestEvent) error {
 	if len(recs) == 0 {
 		return e.BadRequestError(tr(e.Request, "Το project δεν έχει εικόνες.", "The project has no images."), nil)
 	}
+	if !l.hasBudget(uid) {
+		return e.Error(http.StatusTooManyRequests, "daily limit reached", nil)
+	}
+	select {
+	case l.slots <- struct{}{}:
+		defer func() { <-l.slots }()
+	default:
+		return e.Error(http.StatusServiceUnavailable, "busy, try again", nil)
+	}
 
 	sample := pickSample(e.App, uid, recs, summaryImages)
 	loaded := make([]aiImage, len(sample))
@@ -170,6 +180,9 @@ func handleSummaryDraft(e *core.RequestEvent) error {
 		}(i, r)
 	}
 	wg.Wait()
+	if e.Request.Context().Err() != nil {
+		return nil
+	}
 
 	parts := make([]any, 1, 1+len(sample))
 	parts[0] = map[string]any{"text": summaryPrompt(e, p, recs)}
@@ -187,8 +200,11 @@ func handleSummaryDraft(e *core.RequestEvent) error {
 	if !l.take(uid) {
 		return e.Error(http.StatusTooManyRequests, "daily limit reached", nil)
 	}
-	text, err := l.generateJSON(parts, draftSchema())
+	text, err := l.generateJSON(e.Request.Context(), parts, draftSchema(), 1024)
 	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return nil
+		}
 		e.App.Logger().Warn("summary draft failed", "error", err.Error())
 		return e.Error(http.StatusBadGateway, "model failed", nil)
 	}

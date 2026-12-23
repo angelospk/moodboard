@@ -567,3 +567,78 @@ export function resultIds(
 	}
 	return view.filter(ok).map((i) => i.id);
 }
+
+/** Maximum number of full-res (2048 px) hi-res overlay images kept mounted at once. */
+export const HI_MAX_MOUNTED = 28;
+
+export interface VisBounds {
+	x0: number;
+	y0: number;
+	x1: number;
+	y1: number;
+}
+
+/**
+ * Bounded LRU set tracking which card IDs keep their hi-res `<img class="hi">` mounted.
+ * Inserting or touching an existing ID moves it to the most-recently-used position; when
+ * capacity is exceeded, the least-recently-used ID is evicted.
+ */
+export class HiLRU {
+	private readonly map = new Map<string, true>();
+	constructor(readonly max = HI_MAX_MOUNTED) {}
+	get size(): number {
+		return this.map.size;
+	}
+	has(id: string): boolean {
+		return this.map.has(id);
+	}
+	/** Marks `id` as most-recently-used; returns true if membership changed (added or evicted). */
+	touch(id: string): boolean {
+		if (this.map.has(id)) {
+			this.map.delete(id);
+			this.map.set(id, true);
+			return false;
+		}
+		this.map.set(id, true);
+		while (this.map.size > this.max) {
+			const oldest = this.map.keys().next().value;
+			if (oldest === undefined) break;
+			this.map.delete(oldest);
+		}
+		return true;
+	}
+	clear(): boolean {
+		if (this.map.size === 0) return false;
+		this.map.clear();
+		return true;
+	}
+	values(): IterableIterator<string> {
+		return this.map.keys();
+	}
+}
+
+/**
+ * Quantized visible world bounds (with padding of `size`), snapping outward to multiples of
+ * `step` (default `size * 0.5`) so small pan/zoom frames do not re-evaluate hi-res membership.
+ */
+export function quantizeVisBounds(
+	view: { x: number; y: number; k: number },
+	stageW: number,
+	stageH: number,
+	size: number
+): VisBounds {
+	const k = view.k || 1;
+	const pad = size;
+	const step = Math.max(1, size * 0.5);
+	const x0 = Math.floor((-view.x / k - pad) / step) * step;
+	const y0 = Math.floor((-view.y / k - pad) / step) * step;
+	const x1 = Math.ceil(((stageW - view.x) / k + pad) / step) * step;
+	const y1 = Math.ceil(((stageH - view.y) / k + pad) / step) * step;
+	return { x0, y0, x1, y1 };
+}
+
+export function boundsEqual(a: VisBounds | null, b: VisBounds | null): boolean {
+	if (a === b) return true;
+	if (!a || !b) return false;
+	return a.x0 === b.x0 && a.y0 === b.y0 && a.x1 === b.x1 && a.y1 === b.y1;
+}

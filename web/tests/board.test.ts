@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ZONE_GAP, carryPlaces, scopeCounts, fitView, gapBetween, layoutTargets, resultIds, sameLayout, separateFrom, viewerList, zoneBox, type CardNode, type Rect } from '../src/routes/map/board';
+import { ZONE_GAP, HiLRU, boundsEqual, carryPlaces, scopeCounts, fitView, gapBetween, layoutTargets, quantizeVisBounds, resultIds, sameLayout, separateFrom, viewerList, zoneBox, type CardNode, type Rect } from '../src/routes/map/board';
 import type { Inspiration } from '../src/lib/types';
 
 const overlaps = (a: Rect, b: Rect, gap = ZONE_GAP) =>
@@ -297,5 +297,39 @@ describe('scopeCounts', () => {
 
 	it('gives 0 for a loaded project whose rows are all gone', () => {
 		expect(scopeCounts('p1', { p1: 2 }, [])).toEqual({ p1: 0 });
+	});
+});
+
+describe('HiLRU', () => {
+	it('evicts the least-recently-used ID when capacity is exceeded', () => {
+		const lru = new HiLRU(3);
+		expect(lru.touch('a')).toBe(true);
+		expect(lru.touch('b')).toBe(true);
+		expect(lru.touch('c')).toBe(true);
+		expect(lru.size).toBe(3);
+		// Touching an existing key promotes it without reporting membership change.
+		expect(lru.touch('a')).toBe(false);
+		// Adding 'd' evicts 'b' (the oldest unused).
+		expect(lru.touch('d')).toBe(true);
+		expect(lru.size).toBe(3);
+		expect(lru.has('b')).toBe(false);
+		expect(lru.has('a')).toBe(true);
+		expect(lru.has('c')).toBe(true);
+		expect(lru.has('d')).toBe(true);
+		expect(lru.clear()).toBe(true);
+		expect(lru.size).toBe(0);
+		expect(lru.clear()).toBe(false);
+	});
+});
+
+describe('quantizeVisBounds', () => {
+	it('snaps bounds outward to size/2 steps so tiny pans inside a bucket reuse identical bounds', () => {
+		const a = quantizeVisBounds({ x: -50, y: -50, k: 1 }, 1000, 800, 200);
+		const b = quantizeVisBounds({ x: -40, y: -45, k: 1 }, 1000, 800, 200);
+		expect(boundsEqual(a, b)).toBe(true);
+		const c = quantizeVisBounds({ x: -500, y: -50, k: 1 }, 1000, 800, 200);
+		expect(boundsEqual(a, c)).toBe(false);
+		expect(c.x0).toBeGreaterThan(a.x0);
+		expect(c.x1).toBeGreaterThan(a.x1);
 	});
 });

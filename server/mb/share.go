@@ -421,9 +421,14 @@ func handlePublicFile(e *core.RequestEvent) error {
 	}
 	if isThumb {
 		thumb := thumbKeyOf(r)
-		_, _ = ensureThumb(e.App, r, e.Request.Context().Done())
-		if ok, _ := fsys.Exists(thumb); ok {
+		if _, ok := knownKeys.Load(thumb); ok {
 			key = thumb
+		} else if created, err := ensureThumbFS(fsys, r, e.Request.Context().Done()); err == nil {
+			if created {
+				key = thumb
+			} else if _, ok := knownKeys.Load(thumb); ok {
+				key = thumb
+			}
 		}
 	}
 	// Browsers may reuse the file for 1 minute without asking, so turning the board private stops

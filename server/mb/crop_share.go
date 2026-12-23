@@ -133,10 +133,13 @@ func cropImage(fsys *filesystem.System, original string, c *cropRect) ([]byte, e
 	if err != nil {
 		return nil, err
 	}
-	raw, err := io.ReadAll(rd)
+	raw, err := io.ReadAll(io.LimitReader(rd, maxImageBytes+1))
 	rd.Close()
 	if err != nil {
 		return nil, err
+	}
+	if len(raw) > maxImageBytes {
+		return nil, fmt.Errorf("image exceeds %d bytes", maxImageBytes)
 	}
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(raw))
 	if err != nil {
@@ -156,15 +159,23 @@ func cropImage(fsys *filesystem.System, original string, c *cropRect) ([]byte, e
 		draw.Draw(full, img.Bounds(), img, img.Bounds().Min, draw.Src)
 		img = full
 	}
-	img = upright(img, orientationOf(raw))
+	o := orientationOf(raw)
 	b := img.Bounds()
-	w, h := float64(b.Dx()), float64(b.Dy())
-	px := func(v, size float64, lo int) int { return lo + int(math.Round(math.Min(math.Max(v, 0), 1)*size)) }
-	rect := image.Rect(px(c.X, w, b.Min.X), px(c.Y, h, b.Min.Y), px(c.X+c.W, w, b.Min.X), px(c.Y+c.H, h, b.Min.Y))
-	if rect.Dx() < 1 || rect.Dy() < 1 {
-		return nil, fmt.Errorf("crop %v is empty on a %dx%d image", *c, b.Dx(), b.Dy())
+	bw, bh := b.Dx(), b.Dy()
+	// Display dimensions after Exif orientation (5..8 swap width and height).
+	dw, dh := bw, bh
+	if o >= 5 && o <= 8 {
+		dw, dh = bh, bw
 	}
-	out := imaging.Crop(img, rect)
+	px := func(v, size float64) int { return int(math.Round(math.Min(math.Max(v, 0), 1) * size)) }
+	dispRect := image.Rect(px(c.X, float64(dw)), px(c.Y, float64(dh)), px(c.X+c.W, float64(dw)), px(c.Y+c.H, float64(dh)))
+	if dispRect.Dx() < 1 || dispRect.Dy() < 1 {
+		return nil, fmt.Errorf("crop %v is empty on a %dx%d image", *c, dw, dh)
+	}
+	// Map the upright integer pixel rectangle back to raw integer coordinates so we crop BEFORE
+	// running upright(), avoiding a second full-size NRGBA allocation while keeping exact rounding parity.
+	rawRect := unorientPixelRect(dispRect, bw, bh, o).Add(b.Min)
+	out := upright(imaging.Crop(img, rawRect), o)
 	var buf bytes.Buffer
 	if format == "jpeg" {
 		err = imaging.Encode(&buf, out, imaging.JPEG, imaging.JPEGQuality(90))
@@ -172,6 +183,31 @@ func cropImage(fsys *filesystem.System, original string, c *cropRect) ([]byte, e
 		err = imaging.Encode(&buf, out, imaging.PNG)
 	}
 	return buf.Bytes(), err
+}
+
+// unorientPixelRect maps a half-open pixel rectangle in upright (display) coordinates back to the
+// raw stored (bw × bh) image coordinates before applying Exif orientation o (2..8).
+// Using integer bounds matches math.Round half-away-from-zero rounding identically.
+func unorientPixelRect(r image.Rectangle, bw, bh, o int) image.Rectangle {
+	x0, y0, x1, y1 := r.Min.X, r.Min.Y, r.Max.X, r.Max.Y
+	switch o {
+	case 2: // FlipH: raw (u,v) -> disp (bw-1-u, v)
+		return image.Rect(bw-x1, y0, bw-x0, y1)
+	case 3: // Rotate180: raw (u,v) -> disp (bw-1-u, bh-1-v)
+		return image.Rect(bw-x1, bh-y1, bw-x0, bh-y0)
+	case 4: // FlipV: raw (u,v) -> disp (u, bh-1-v)
+		return image.Rect(x0, bh-y1, x1, bh-y0)
+	case 5: // Transpose: raw (u,v) -> disp (v, u)
+		return image.Rect(y0, x0, y1, x1)
+	case 6: // Rotate270: raw (u,v) -> disp (bh-1-v, u)
+		return image.Rect(y0, bh-x1, y1, bh-x0)
+	case 7: // Transverse: raw (u,v) -> disp (bh-1-v, bw-1-u)
+		return image.Rect(bw-y1, bh-x1, bw-y0, bh-x0)
+	case 8: // Rotate90: raw (u,v) -> disp (v, bw-1-u)
+		return image.Rect(bw-y1, x0, bw-y0, x1)
+	default:
+		return r
+	}
 }
 
 // upright applies an Exif Orientation (2..8) the way a browser does.

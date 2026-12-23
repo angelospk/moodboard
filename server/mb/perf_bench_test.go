@@ -154,3 +154,12 @@ func BenchmarkAnalyzeImage480x360(b *testing.B) {
 		_, _, _ = AnalyzeImage(bytes.NewReader(raw))
 	}
 }
+
+func BenchmarkConcepts500x768(b *testing.B) {
+	ix, _ := makeBenchIndex(500, 768)
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		z := centredSlab(ix.vecs, 500, 768)
+		_ = kmeansSlab(z, 500, 768, conceptDefaultK)
+	}
+}
