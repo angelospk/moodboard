@@ -325,7 +325,7 @@
 		if (!todo.length || typeof Image === 'undefined') return Promise.resolve();
 		let next = 0;
 		let stopped = false;
-		const pending = new Set<HTMLImageElement>();
+		const pending = new Map<HTMLImageElement, () => void>();
 		return new Promise<void>((resolve) => {
 			let settled = false;
 			const finish = () => {
@@ -333,10 +333,11 @@
 				settled = true;
 				stopped = true;
 				clearTimeout(timer);
-				for (const img of pending) {
+				for (const [img, done] of pending) {
 					img.onload = null;
 					img.onerror = null;
 					img.src = '';
+					done();
 				}
 				pending.clear();
 				resolve();
@@ -350,13 +351,13 @@
 					if (!src) continue;
 					await new Promise<void>((done) => {
 						const img = new Image();
-						pending.add(img);
 						const end = () => {
 							img.onload = null;
 							img.onerror = null;
-							pending.delete(img);
+							if (!pending.delete(img)) return;
 							done();
 						};
+						pending.set(img, done);
 						img.onload = () => {
 							if (!stopped && img.naturalWidth && img.naturalHeight) {
 								rememberAspect(item.id, img.naturalWidth / img.naturalHeight);

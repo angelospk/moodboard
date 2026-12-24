@@ -69,14 +69,19 @@ func newAIHTTPClient(timeout time.Duration) *http.Client {
 // missing (a row with no vector, or made by another model or dimension), so a restart, a changed
 // config or a new consent only needs a Backfill; nothing is kept in the queue that matters.
 type Embedder struct {
-	app    core.App
-	cfg    EmbedConfig
-	client *http.Client
-	queue  chan string
-	stop   chan struct{}
-	ctx    context.Context
-	cancel context.CancelFunc
-	wg     sync.WaitGroup
+	app     core.App
+	cfg     EmbedConfig
+	client  *http.Client
+	queue   chan string
+	stop    chan struct{}
+	ctx     context.Context
+	cancel  context.CancelFunc
+	wg      sync.WaitGroup
+	workers sync.WaitGroup
+	enqWg   sync.WaitGroup
+
+	lifeMu  sync.Mutex
+	stopped bool
 
 	qMu     sync.Mutex
 	inQueue map[string]struct{} // queued OR currently being processed (prevents concurrent duplicate embeds)
@@ -137,8 +142,10 @@ func EnableEmbeddings(app core.App, cfg EmbedConfig) *Embedder {
 		used:    map[string]int{},
 		qcache:  map[string]qCacheEntry{},
 	}
+	m.workers.Add(embedWorkers)
 	for i := 0; i < embedWorkers; i++ {
 		go func() {
+			defer m.workers.Done()
 			for id := range m.queue {
 				m.drain(id, m.process)
 				m.wg.Done()
@@ -163,30 +170,48 @@ func EnableEmbeddings(app core.App, cfg EmbedConfig) *Embedder {
 	})
 	app.OnRecordAfterUpdateSuccess("users").BindFunc(func(e *core.RecordEvent) error {
 		if e.Record.GetBool("embed_enabled") && !e.Record.Original().GetBool("embed_enabled") {
-			m.wg.Add(1)
-			go func() {
-				defer m.wg.Done()
-				m.Backfill()
-			}()
+			m.addJob(m.Backfill)
 		}
 		return e.Next()
 	})
 	app.OnServe().BindFunc(func(se *core.ServeEvent) error {
-		m.wg.Add(1)
-		go func() {
-			defer m.wg.Done()
-			m.Backfill()
-		}()
+		m.addJob(m.Backfill)
 		return se.Next()
 	})
-	app.Cron().MustAdd("mbEmbedBackfill", "7 * * * *", func() { m.Backfill() })
+	app.Cron().MustAdd("mbEmbedBackfill", "7 * * * *", func() { m.addJob(m.Backfill) })
 	app.OnTerminate().BindFunc(func(e *core.TerminateEvent) error {
-		m.cancel()
-		close(m.stop)
+		m.lifeMu.Lock()
+		first := !m.stopped
+		if first {
+			m.stopped = true
+			m.cancel()
+			close(m.stop)
+		}
+		m.lifeMu.Unlock()
+		if first {
+			m.enqWg.Wait()
+			close(m.queue)
+		}
+		m.workers.Wait()
 		m.wg.Wait()
 		return e.Next()
 	})
 	return m
+}
+
+// addJob starts a tracked background job unless the embedder is stopping.
+func (m *Embedder) addJob(f func()) {
+	m.lifeMu.Lock()
+	if m.stopped {
+		m.lifeMu.Unlock()
+		return
+	}
+	m.wg.Add(1)
+	m.lifeMu.Unlock()
+	go func() {
+		defer m.wg.Done()
+		f()
+	}()
 }
 
 // Wait blocks until the queue and the running backfills are done (tests).
@@ -244,6 +269,12 @@ func (m *Embedder) enqueue(id string, forceRequeue bool) {
 	if !m.markQueued(id, forceRequeue) {
 		return
 	}
+	m.lifeMu.Lock()
+	defer m.lifeMu.Unlock()
+	if m.stopped {
+		m.unmarkQueued(id)
+		return
+	}
 	m.wg.Add(1)
 	select {
 	case m.queue <- id:
@@ -258,7 +289,16 @@ func (m *Embedder) enqueueWait(id string) bool {
 	if !m.markQueued(id, false) {
 		return true
 	}
+	m.lifeMu.Lock()
+	if m.stopped {
+		m.lifeMu.Unlock()
+		m.unmarkQueued(id)
+		return false
+	}
 	m.wg.Add(1)
+	m.enqWg.Add(1)
+	m.lifeMu.Unlock()
+	defer m.enqWg.Done()
 	select {
 	case m.queue <- id:
 		return true
@@ -311,6 +351,12 @@ func (m *Embedder) needs(r *core.Record) bool {
 // all are queued (Wait waits for the work). It stops early when a user's daily budget is spent: the
 // next hourly run continues.
 func (m *Embedder) Backfill() {
+	m.lifeMu.Lock()
+	stopped := m.stopped
+	m.lifeMu.Unlock()
+	if stopped {
+		return
+	}
 	users, err := m.app.FindRecordsByFilter("users", "embed_enabled = true", "", 0, 0)
 	if err != nil {
 		m.app.Logger().Warn("embed backfill: list users failed", "error", err)
@@ -481,7 +527,7 @@ func thumbImage(app core.App, r *core.Record, done <-chan struct{}) (aiImage, er
 	return img, nil
 }
 
-	// EmbedQuery embeds a search text, returning a cached vector for repeated queries of the same user.
+// EmbedQuery embeds a search text, returning a cached vector for repeated queries of the same user.
 // A cache miss counts one call against the user's daily query budget.
 func (m *Embedder) EmbedQuery(uid, q string) ([]float32, error) {
 	return m.EmbedQueryContext(context.Background(), uid, q)

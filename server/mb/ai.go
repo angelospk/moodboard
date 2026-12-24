@@ -31,13 +31,17 @@ type AIConfig struct {
 // the small VPS and the shared Gemini quota. A failure drops the suggestion and never affects
 // saving. The queue lives in memory: images pending at a restart are not labeled.
 type Labeler struct {
-	app    core.App
-	cfg    AIConfig
-	client *http.Client
-	queue  chan string
-	ctx    context.Context
-	cancel context.CancelFunc
-	wg     sync.WaitGroup
+	app     core.App
+	cfg     AIConfig
+	client  *http.Client
+	queue   chan string
+	ctx     context.Context
+	cancel  context.CancelFunc
+	wg      sync.WaitGroup
+	workers sync.WaitGroup
+
+	lifeMu  sync.Mutex
+	stopped bool
 
 	mu      sync.Mutex
 	used    map[string]int // "<user id>|<UTC date>" -> calls today
@@ -47,7 +51,7 @@ type Labeler struct {
 }
 
 const (
-	suggestMaxBytes  = 4 << 20   // clients send a ~768px JPEG; anything bigger just gets no prefill
+	suggestMaxBytes  = 4 << 20 // clients send a ~768px JPEG; anything bigger just gets no prefill
 	suggestSlots     = 3
 	labelWorkers     = 2
 	aiThumbThreshold = 256 << 10 // originals over 256 KB send their 480 px thumbnail instead of up to 10 MB
@@ -76,8 +80,10 @@ func EnableAI(app core.App, cfg AIConfig) *Labeler {
 		queue: make(chan string, 64), ctx: ctx, cancel: cancel,
 		used: map[string]int{}, slots: make(chan struct{}, suggestSlots),
 	}
+	l.workers.Add(labelWorkers)
 	for i := 0; i < labelWorkers; i++ {
 		go func() {
+			defer l.workers.Done()
 			for id := range l.queue {
 				l.process(id)
 				l.wg.Done()
@@ -94,7 +100,15 @@ func EnableAI(app core.App, cfg AIConfig) *Labeler {
 		return e.Next()
 	})
 	app.OnTerminate().BindFunc(func(e *core.TerminateEvent) error {
-		l.cancel()
+		l.lifeMu.Lock()
+		first := !l.stopped
+		if first {
+			l.stopped = true
+			l.cancel()
+			close(l.queue)
+		}
+		l.lifeMu.Unlock()
+		l.workers.Wait()
 		l.wg.Wait()
 		return e.Next()
 	})
@@ -108,6 +122,11 @@ var labelers sync.Map // core.App -> *Labeler
 func (l *Labeler) Wait() { l.wg.Wait() }
 
 func (l *Labeler) enqueue(id string) {
+	l.lifeMu.Lock()
+	defer l.lifeMu.Unlock()
+	if l.stopped {
+		return
+	}
 	l.wg.Add(1)
 	select {
 	case l.queue <- id:
@@ -318,7 +337,7 @@ func (l *Labeler) ask(ctx context.Context, img aiImage, levels, known []string) 
 			"tags":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "maxItems": aiMaxTags},
 		},
 		"required": []string{"level", "tags"},
-	}, 256)
+	}, 1024)
 	if err != nil {
 		return aiAnswer{}, err
 	}
@@ -352,7 +371,8 @@ func (l *Labeler) generateJSON(ctx context.Context, parts []any, schema map[stri
 	}
 	var resp struct {
 		Candidates []struct {
-			Content struct {
+			FinishReason string `json:"finishReason"`
+			Content      struct {
 				Parts []struct {
 					Text string `json:"text"`
 				} `json:"parts"`
@@ -361,6 +381,9 @@ func (l *Labeler) generateJSON(ctx context.Context, parts []any, schema map[stri
 	}
 	if err := json.Unmarshal(out, &resp); err != nil || len(resp.Candidates) == 0 || len(resp.Candidates[0].Content.Parts) == 0 {
 		return "", errors.New("no candidate in the answer")
+	}
+	if strings.EqualFold(resp.Candidates[0].FinishReason, "MAX_TOKENS") {
+		return "", errors.New("model answer truncated")
 	}
 	return resp.Candidates[0].Content.Parts[0].Text, nil
 }

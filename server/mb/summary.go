@@ -200,7 +200,7 @@ func handleSummaryDraft(e *core.RequestEvent) error {
 	if !l.take(uid) {
 		return e.Error(http.StatusTooManyRequests, "daily limit reached", nil)
 	}
-	text, err := l.generateJSON(e.Request.Context(), parts, draftSchema(), 1024)
+	text, err := l.generateJSON(e.Request.Context(), parts, draftSchema(), 2048)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			return nil

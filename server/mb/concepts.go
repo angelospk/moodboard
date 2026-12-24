@@ -250,7 +250,7 @@ func computeConcepts(app core.App, user *core.Record, project string, k int, ai 
 		dim:     emb.cfg.Dim,
 		hash:    sum,
 	}
-	if cached, ok := getConceptsCached(ck); ok {
+	if cached, ok := getConceptsCached(ck); ok && indexGenOf(user.Id) == genBefore {
 		cached.AI = ai
 		if cached.K > 0 {
 			if err := applyStoredNames(app, user.Id, project, cached.Groups); err != nil {
@@ -298,7 +298,9 @@ func computeConcepts(app core.App, user *core.Record, project string, k int, ai 
 	ix.mu.RUnlock()
 	n := len(ids)
 	if n < conceptMinImages {
-		putConceptsCached(ck, *a)
+		if indexGenOf(user.Id) == genBefore {
+			putConceptsCached(ck, *a)
+		}
 		return a, nil
 	}
 	k = max(2, min(k, min(conceptMaxK, n/2)))
@@ -398,7 +400,9 @@ func computeConcepts(app core.App, user *core.Record, project string, k int, ai 
 		}
 		return a.Groups[x].Key < a.Groups[y].Key
 	})
-	putConceptsCached(ck, *a)
+	if indexGenOf(user.Id) == genBefore {
+		putConceptsCached(ck, *a)
+	}
 	if err := applyStoredNames(app, user.Id, project, a.Groups); err != nil {
 		return nil, err
 	}
@@ -689,7 +693,7 @@ func handleConceptsName(e *core.RequestEvent) error {
 	recIDs := make([]string, 0, len(todo)*conceptThumbs)
 	seenRec := make(map[string]struct{}, len(todo)*conceptThumbs)
 	for _, gi := range todo {
-		for _, m := range a.Groups[gi].Members {
+		for _, m := range a.Groups[gi].Members[:min(conceptThumbs, len(a.Groups[gi].Members))] {
 			if _, ok := seenRec[m.ID]; !ok {
 				seenRec[m.ID] = struct{}{}
 				recIDs = append(recIDs, m.ID)
@@ -697,9 +701,15 @@ func handleConceptsName(e *core.RequestEvent) error {
 		}
 	}
 	recsByID := map[string]*core.Record{}
-	if fetched, err := e.App.FindRecordsByIds("inspirations", recIDs); err == nil {
+	if len(recIDs) > 0 {
+		fetched, err := e.App.FindRecordsByIds("inspirations", recIDs)
+		if err != nil {
+			return e.InternalServerError("", err)
+		}
 		for _, r := range fetched {
-			recsByID[r.Id] = r
+			if r.GetString("user_id") == e.Auth.Id {
+				recsByID[r.Id] = r
+			}
 		}
 	}
 	fsys, fsErr := e.App.NewFilesystem()
@@ -775,7 +785,12 @@ func handleConceptsName(e *core.RequestEvent) error {
 				}
 				r := recsByID[m.ID]
 				if r == nil {
-					continue
+					fetched, err := e.App.FindRecordById("inspirations", m.ID)
+					if err != nil || fetched.GetString("user_id") != e.Auth.Id {
+						continue
+					}
+					r = fetched
+					recsByID[m.ID] = r
 				}
 				raw, err := thumbBytesFS(fsys, r, done)
 				if err != nil {

@@ -34,7 +34,7 @@ func ensureThumbFS(fsys *filesystem.System, r *core.Record, done <-chan struct{}
 	}
 	thumb := thumbKeyOf(r)
 	if ok, _ := fsys.Exists(thumb); ok {
-		knownKeys.Store(thumb, struct{}{})
+		markKnownKey(thumb)
 		return false, nil
 	}
 	select {
@@ -45,13 +45,13 @@ func ensureThumbFS(fsys *filesystem.System, r *core.Record, done <-chan struct{}
 	defer func() { <-thumbSlot }()
 	// Another request may have made it while this one waited.
 	if ok, _ := fsys.Exists(thumb); ok {
-		knownKeys.Store(thumb, struct{}{})
+		markKnownKey(thumb)
 		return false, nil
 	}
 	if err := fsys.CreateThumb(r.BaseFilesPath()+"/"+name, thumb, shareThumb); err != nil {
 		return false, err
 	}
-	knownKeys.Store(thumb, struct{}{})
+	markKnownKey(thumb)
 	return true, nil
 }
 

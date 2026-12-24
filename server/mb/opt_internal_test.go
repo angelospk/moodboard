@@ -54,7 +54,7 @@ func TestGenerateJSONSetsCostControls(t *testing.T) {
 		cfg:    AIConfig{Key: "k", Model: "m", BaseURL: srv.URL, RetryDelay: time.Millisecond},
 		client: srv.Client(),
 	}
-	if _, err := l.generateJSON(context.Background(), []any{map[string]any{"text": "hi"}}, map[string]any{"type": "object"}, 256); err != nil {
+	if _, err := l.generateJSON(context.Background(), []any{map[string]any{"text": "hi"}}, map[string]any{"type": "object"}, 1024); err != nil {
 		t.Fatal(err)
 	}
 	var payload struct {
@@ -75,8 +75,8 @@ func TestGenerateJSONSetsCostControls(t *testing.T) {
 	if payload.GenerationConfig.ThinkingConfig.ThinkingLevel != "low" {
 		t.Fatalf("thinkingLevel = %q, want low", payload.GenerationConfig.ThinkingConfig.ThinkingLevel)
 	}
-	if payload.GenerationConfig.MaxOutputTokens != 256 {
-		t.Fatalf("maxOutputTokens = %d, want 256", payload.GenerationConfig.MaxOutputTokens)
+	if payload.GenerationConfig.MaxOutputTokens != 1024 {
+		t.Fatalf("maxOutputTokens = %d, want 1024", payload.GenerationConfig.MaxOutputTokens)
 	}
 }
 

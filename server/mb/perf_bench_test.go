@@ -108,9 +108,9 @@ func TestFindDuplicatesExactParityWithBruteForce(t *testing.T) {
 	ix, _ := makeBenchIndex(250, 8)
 	// Add extra boundary pairs at Hamming distance 0, 5, 6, 7.
 	ix.entries[100].hash = ix.entries[99].hash
-	ix.entries[102].hash = ix.entries[101].hash ^ 0x1f         // dist 5
-	ix.entries[104].hash = ix.entries[103].hash ^ 0x3f         // dist 6
-	ix.entries[106].hash = ix.entries[105].hash ^ 0x7f         // dist 7 (must NOT match)
+	ix.entries[102].hash = ix.entries[101].hash ^ 0x1f                                                                  // dist 5
+	ix.entries[104].hash = ix.entries[103].hash ^ 0x3f                                                                  // dist 6
+	ix.entries[106].hash = ix.entries[105].hash ^ 0x7f                                                                  // dist 7 (must NOT match)
 	ix.entries[108].hash = ix.entries[107].hash ^ ((1 << 0) | (1 << 9) | (1 << 18) | (1 << 27) | (1 << 36) | (1 << 45)) // 1 bit in each of 6 bands -> dist 6 (must match via band 6!)
 
 	got := ix.findDuplicates("", "")
