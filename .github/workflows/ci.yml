@@ -17,6 +17,7 @@ jobs:
   server:
     name: Server (vet & race tests)
     runs-on: ubuntu-latest
+    timeout-minutes: 35
     defaults:
       run:
         working-directory: server
@@ -32,7 +33,8 @@ jobs:
         run: go vet ./...
 
       - name: Test with race detector
-        run: go test -race -count=1 -timeout 600s ./...
+        # The full race suite takes ~9m locally and longer on shared CI runners.
+        run: go test -race -count=1 -timeout 1800s ./...
 
   web:
     name: Web (check, test & build)
