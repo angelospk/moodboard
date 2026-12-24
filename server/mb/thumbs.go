@@ -34,6 +34,7 @@ func ensureThumbFS(fsys *filesystem.System, r *core.Record, done <-chan struct{}
 	}
 	thumb := thumbKeyOf(r)
 	if ok, _ := fsys.Exists(thumb); ok {
+		markKnownKey(thumb)
 		return false, nil
 	}
 	select {
@@ -44,11 +45,13 @@ func ensureThumbFS(fsys *filesystem.System, r *core.Record, done <-chan struct{}
 	defer func() { <-thumbSlot }()
 	// Another request may have made it while this one waited.
 	if ok, _ := fsys.Exists(thumb); ok {
+		markKnownKey(thumb)
 		return false, nil
 	}
 	if err := fsys.CreateThumb(r.BaseFilesPath()+"/"+name, thumb, shareThumb); err != nil {
 		return false, err
 	}
+	markKnownKey(thumb)
 	return true, nil
 }
 
@@ -143,6 +146,11 @@ func bindThumbs(app core.App) {
 		run(func() { work(a, r, imgChanged || cropChanged, imgChanged) })
 		return e.Next()
 	})
+	app.OnRecordAfterDeleteSuccess("inspirations").BindFunc(func(e *core.RecordEvent) error {
+		knownKeys.Delete(thumbKeyOf(e.Record))
+		knownKeys.Delete(cropKeyOf(e.Record, fullCrop))
+		return e.Next()
+	})
 	app.OnServe().BindFunc(func(se *core.ServeEvent) error {
 		run(func() {
 			BackfillThumbs(se.App, 2*time.Second, stop)
@@ -192,11 +200,23 @@ func thumbOnDemand(e *core.RequestEvent) error {
 
 // BackfillThumbs makes the missing 480x0 thumbnails of all inspirations, one at a time, with a
 // pause after each one it makes, until stop is closed. It returns how many it made. It runs once in
-// the background at start; when nothing is missing it only checks that the files exist.
+// the background at start; it selects only id and image (skipping large note/regions blobs).
 func BackfillThumbs(app core.App, pause time.Duration, stop <-chan struct{}) int {
-	recs, err := app.FindRecordsByFilter("inspirations", "image != ''", "", 0, 0)
+	coll, err := app.FindCachedCollectionByNameOrId("inspirations")
+	if err != nil {
+		app.Logger().Warn("thumbnail backfill: collection failed", "error", err)
+		return 0
+	}
+	var rows []struct {
+		Id    string `db:"id"`
+		Image string `db:"image"`
+	}
+	err = app.DB().NewQuery(`SELECT id, image FROM inspirations WHERE image != ''`).All(&rows)
 	if err != nil {
 		app.Logger().Warn("thumbnail backfill: list failed", "error", err)
+		return 0
+	}
+	if len(rows) == 0 {
 		return 0
 	}
 	fsys, err := app.NewFilesystem()
@@ -206,12 +226,15 @@ func BackfillThumbs(app core.App, pause time.Duration, stop <-chan struct{}) int
 	}
 	defer fsys.Close()
 	made := 0
-	for _, r := range recs {
+	for _, row := range rows {
 		select {
 		case <-stop:
 			return made
 		default:
 		}
+		r := core.NewRecord(coll)
+		r.Id = row.Id
+		r.Set("image", row.Image)
 		ok, err := ensureThumbFS(fsys, r, stop)
 		if err != nil {
 			app.Logger().Warn("thumbnail backfill failed", "record", r.Id, "error", err)

@@ -7,6 +7,8 @@ const MENU_IMAGE_ID = 'mb-save-image';
 const MENU_PAGE_ID = 'mb-save-page';
 
 const IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/avif']);
+const MAX_CAPTURE_BYTES = 20 * 1024 * 1024;
+const CAPTURE_TIMEOUT_MS = 15_000;
 
 /** Open the popup so the user can confirm the capture. */
 async function openPopup(): Promise<void> {
@@ -43,9 +45,19 @@ async function captureImage(
 		return { ok: false, error };
 	};
 	try {
-		const response = await fetch(imageUrl, { credentials: 'include' });
+		const response = await fetch(imageUrl, {
+			credentials: 'include',
+			signal: AbortSignal.timeout(CAPTURE_TIMEOUT_MS),
+		});
 		if (!response.ok) return await fail(t('bg.downloadHttp', { status: response.status }));
+		const contentLength = Number(response.headers.get('content-length') || 0);
+		if (contentLength > MAX_CAPTURE_BYTES) {
+			return await fail(t('bg.downloadFailed', { error: 'image too large' }));
+		}
 		const blob = await response.blob();
+		if (blob.size > MAX_CAPTURE_BYTES) {
+			return await fail(t('bg.downloadFailed', { error: 'image too large' }));
+		}
 		const headerMime = normalizeMime(blob.type || '');
 		const mime = headerMime && headerMime !== 'application/octet-stream'
 			? headerMime

@@ -28,18 +28,23 @@
 	import { aspectOf, rememberAspect } from '#lib/aspects.js';
 	import {
 		anchorForce,
+		boundsEqual,
 		CARD_GAP,
+		carryPlaces,
 		fitView,
 		groupKey,
+		HiLRU,
+		HI_MAX_MOUNTED,
 		layoutTargets,
+		quantizeVisBounds,
 		rectCollide,
 		sameLayout,
 		separateFrom,
 		ZONE_PAD,
-		carryPlaces,
 		zoneBox,
 		type CardNode,
 		type Group,
+		type VisBounds,
 		type ZoneColor
 	} from './board.js';
 
@@ -197,46 +202,76 @@
 	const showBoxes = $derived(cardWidth >= 200);
 
 	// Sharp layer: cards stay on lightweight 480 px thumbnails on overview open (preventing Retina/Incognito
-	// HD floods) and upgrade to hi-res ONLY when the user proactively zooms in — and only for cards
-	// intersecting the visible viewport (keeping already-loaded HD cards so panning back never flickers).
+	// HD floods) and upgrade to hi-res ONLY when the user proactively zooms in — bounded by an LRU cap
+	// (HI_MAX_MOUNTED) and cleared after a short debounce when zoomed back out.
 	let userZoomed = $state(false);
 	let sharp = $state(false);
 	let sharpTimer: ReturnType<typeof setTimeout> | undefined;
-	const hiMounted = new Set<string>();
+	let hiClearTimer: ReturnType<typeof setTimeout> | undefined;
+	let visTimer: ReturnType<typeof setTimeout> | undefined;
+	const hiMounted = new HiLRU(HI_MAX_MOUNTED);
+	let hiVersion = $state(0);
+	let activeBounds = $state<VisBounds | null>(null);
+	onMount(() => () => {
+		clearTimeout(sharpTimer);
+		clearTimeout(hiClearTimer);
+		clearTimeout(visTimer);
+	});
 	$effect(() => {
 		const need = (userZoomed && cardWidth > 360) || cardWidth > 520;
 		clearTimeout(sharpTimer);
+		clearTimeout(hiClearTimer);
 		if (!need) {
 			sharp = false;
-			return;
+			hiClearTimer = setTimeout(() => {
+				if (hiMounted.clear()) hiVersion++;
+				activeBounds = null;
+			}, 300);
+			return () => clearTimeout(hiClearTimer);
 		}
 		if (sharp) return;
 		sharpTimer = setTimeout(() => (sharp = true), 200);
 		return () => clearTimeout(sharpTimer);
 	});
-	const visBounds = $derived.by(() => {
-		const k = view.k || 1;
-		const pad = size;
-		return {
-			x0: -view.x / k - pad,
-			y0: -view.y / k - pad,
-			x1: (stageW - view.x) / k + pad,
-			y1: (stageH - view.y) / k + pad
-		};
+	// Throttle and quantize viewport bounds updates (only while sharp) to avoid O(N) checks per wheel frame.
+	$effect(() => {
+		if (!sharp) {
+			clearTimeout(visTimer);
+			visTimer = undefined;
+			return;
+		}
+		const next = quantizeVisBounds(view, stageW, stageH, size);
+		if (!activeBounds) {
+			activeBounds = next;
+			return;
+		}
+		if (boundsEqual(activeBounds, next)) return;
+		if (visTimer) return;
+		visTimer = setTimeout(() => {
+			visTimer = undefined;
+			const latest = quantizeVisBounds(view, stageW, stageH, size);
+			if (!boundsEqual(activeBounds, latest)) activeBounds = latest;
+		}, 120);
+	});
+	// Update LRU membership in one effect rather than mutating inside template rendering.
+	$effect(() => {
+		if (!sharp || !activeBounds) return;
+		const b = activeBounds;
+		let changed = false;
+		for (const n of nodes) {
+			const nx = n.x ?? 0;
+			const ny = n.y ?? 0;
+			const hw = n.w * 0.5;
+			const hh = n.h * 0.5;
+			if (nx + hw >= b.x0 && nx - hw <= b.x1 && ny + hh >= b.y0 && ny - hh <= b.y1) {
+				if (hiMounted.touch(n.id)) changed = true;
+			}
+		}
+		if (changed) hiVersion++;
 	});
 	function wantsHi(n: CardNode): boolean {
-		if (hiMounted.has(n.id)) return true;
-		if (!sharp) return false;
-		const nx = n.x ?? 0;
-		const ny = n.y ?? 0;
-		const hw = n.w * 0.5;
-		const hh = n.h * 0.5;
-		const b = visBounds;
-		if (nx + hw >= b.x0 && nx - hw <= b.x1 && ny + hh >= b.y0 && ny - hh <= b.y1) {
-			hiMounted.add(n.id);
-			return true;
-		}
-		return false;
+		void hiVersion;
+		return hiMounted.has(n.id);
 	}
 
 	/** The stored thumbnail is not there yet (a card just uploaded): show the full image instead.
@@ -283,26 +318,60 @@
 		return ar ? Math.round((size - CARD_PAD) / ar) + CARD_PAD : undefined;
 	}
 
-	/** Load the shapes of up to `max` pictures not seen before, for at most `ms`. The files land in the
-	 *  HTTP cache, so the cards then show them at once. */
-	function preloadShapes(list: Inspiration[], ms = 1200, max = 150): Promise<void> {
+	/** Load the shapes of up to `max` pictures not seen before, for at most `ms`, with bounded
+	 *  concurrency and always using lightweight thumbnails. Pending loads are aborted on timeout. */
+	function preloadShapes(list: Inspiration[], ms = 1200, max = 150, concurrency = 6): Promise<void> {
 		const todo = list.filter((i) => !aspectOf(i.id)).slice(0, max);
 		if (!todo.length || typeof Image === 'undefined') return Promise.resolve();
-		const loads = todo.map(
-			(item) =>
-				new Promise<void>((done) => {
-					const src = item.crop && item.crop.w < 0.6 ? urlOf(item) : thumbUrl(urlOf(item));
-					if (!src) return done();
-					const img = new Image();
-					img.onload = () => {
-						if (img.naturalWidth && img.naturalHeight) rememberAspect(item.id, img.naturalWidth / img.naturalHeight);
-						done();
-					};
-					img.onerror = () => done();
-					img.src = src;
-				})
-		);
-		return Promise.race([Promise.all(loads).then(() => {}), new Promise<void>((r) => setTimeout(r, ms))]);
+		let next = 0;
+		let stopped = false;
+		const pending = new Map<HTMLImageElement, () => void>();
+		return new Promise<void>((resolve) => {
+			let settled = false;
+			const finish = () => {
+				if (settled) return;
+				settled = true;
+				stopped = true;
+				clearTimeout(timer);
+				for (const [img, done] of pending) {
+					img.onload = null;
+					img.onerror = null;
+					img.src = '';
+					done();
+				}
+				pending.clear();
+				resolve();
+			};
+			const timer = setTimeout(finish, ms);
+			const worker = async () => {
+				while (!stopped) {
+					const item = todo[next++];
+					if (!item) break;
+					const src = thumbUrl(urlOf(item));
+					if (!src) continue;
+					await new Promise<void>((done) => {
+						const img = new Image();
+						const end = () => {
+							img.onload = null;
+							img.onerror = null;
+							if (!pending.delete(img)) return;
+							done();
+						};
+						pending.set(img, done);
+						img.onload = () => {
+							if (!stopped && img.naturalWidth && img.naturalHeight) {
+								rememberAspect(item.id, img.naturalWidth / img.naturalHeight);
+							}
+							end();
+						};
+						img.onerror = end;
+						img.src = src;
+					});
+				}
+			};
+			const workers = Array.from({ length: Math.min(concurrency, todo.length) }, () => worker());
+			void Promise.all(workers).then(finish);
+		});
 	}
 
 	function groupsOf(list: CardNode[]): Group[] {
@@ -376,7 +445,8 @@
 			fresh = true;
 			seededScope = loadedScope;
 			userZoomed = false;
-			hiMounted.clear();
+			if (hiMounted.clear()) hiVersion++;
+			activeBounds = null;
 			lastNodePos.clear();
 			lastZoneGeom.clear();
 			mem.clear();

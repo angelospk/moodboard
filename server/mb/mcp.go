@@ -311,7 +311,12 @@ func searchInspirations(app core.App, uid string, a searchArgs) ([]map[string]an
 	}
 	want := CleanTags(a.Tags)
 	// Tag containment is checked in Go: the JSON array has no exact-match filter operator.
-	rs, err := app.FindRecordsByFilter("inspirations", strings.Join(filter, " && "), "-created_at", 0, 0, params)
+	// When neither tag nor unlabeled filtering runs in Go, push the limit down to SQL.
+	sqlLimit := 0
+	if len(want) == 0 && !a.Unlabeled {
+		sqlLimit = limit
+	}
+	rs, err := app.FindRecordsByFilter("inspirations", strings.Join(filter, " && "), "-created_at", sqlLimit, 0, params)
 	if err != nil {
 		return nil, err
 	}

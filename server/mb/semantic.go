@@ -1,6 +1,7 @@
 package mb
 
 import (
+	"context"
 	"database/sql"
 	"encoding/base64"
 	"encoding/binary"
@@ -13,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unicode/utf8"
 
 	"github.com/pocketbase/dbx"
@@ -64,7 +66,7 @@ type userIndex struct {
 	byID     map[string]int
 	embIdx   []int     // entry index for each dense row in vecs
 	vecs     []float32 // contiguous slab: len(embIdx) * dim
-	lastUsed uint64
+	lastUsed atomic.Uint64
 }
 
 type hit struct {
@@ -88,7 +90,7 @@ var idxCache = struct {
 	m        map[string]*userIndex
 	gen      map[string]uint64
 	building map[string]*idxBuild
-	clock    uint64
+	clock    atomic.Uint64
 }{
 	m:        map[string]*userIndex{},
 	gen:      map[string]uint64{},
@@ -323,22 +325,19 @@ func upsertIndexFeature(rootApp, hookApp core.App, f *core.Record) {
 func userIdx(app core.App, uid string) (*userIndex, error) {
 	idxCache.RLock()
 	ix := idxCache.m[uid]
-	idxCache.RUnlock()
 	if ix != nil {
-		idxCache.Lock()
-		idxCache.clock++
-		ix.lastUsed = idxCache.clock
-		idxCache.Unlock()
+		ix.lastUsed.Store(idxCache.clock.Add(1))
+		idxCache.RUnlock()
 		return ix, nil
 	}
+	idxCache.RUnlock()
 
 	for {
 		var b *idxBuild
 		var gen uint64
 		idxCache.Lock()
 		if ix = idxCache.m[uid]; ix != nil {
-			idxCache.clock++
-			ix.lastUsed = idxCache.clock
+			ix.lastUsed.Store(idxCache.clock.Add(1))
 			idxCache.Unlock()
 			return ix, nil
 		}
@@ -377,8 +376,7 @@ func userIdx(app core.App, uid string) (*userIndex, error) {
 			if len(idxCache.m) >= idxMaxUsers {
 				evictOldestIdxLocked()
 			}
-			idxCache.clock++
-			ix.lastUsed = idxCache.clock
+			ix.lastUsed.Store(idxCache.clock.Add(1))
 			idxCache.m[uid] = ix
 		}
 		if b != nil {
@@ -405,8 +403,8 @@ func evictOldestIdxLocked() {
 	var oldestKey string
 	var oldestTime uint64 = math.MaxUint64
 	for k, v := range idxCache.m {
-		if v.lastUsed < oldestTime {
-			oldestTime = v.lastUsed
+		if t := v.lastUsed.Load(); t < oldestTime {
+			oldestTime = t
 			oldestKey = k
 		}
 	}
@@ -883,6 +881,10 @@ func (ix *userIndex) search(q []float32, project string, limit int) []hit {
 // project must already be checked as the user's. Loads the user's index concurrently with the
 // remote query embedding so DB/decode work overlaps network RTT.
 func searchByMeaning(app core.App, user *core.Record, q, project string, limit int) ([]hit, error) {
+	return searchByMeaningContext(context.Background(), app, user, q, project, limit)
+}
+
+func searchByMeaningContext(ctx context.Context, app core.App, user *core.Record, q, project string, limit int) ([]hit, error) {
 	m := embedderOf(app)
 	if m == nil || !user.GetBool("embed_enabled") {
 		return nil, errNoEmbeddings
@@ -897,7 +899,7 @@ func searchByMeaning(app core.App, user *core.Record, q, project string, limit i
 		defer wg.Done()
 		ix, ixErr = userIdx(app, user.Id)
 	}()
-	qv, err := m.EmbedQuery(user.Id, q)
+	qv, err := m.EmbedQueryContext(ctx, user.Id, q)
 	wg.Wait()
 	if err != nil {
 		return nil, err
@@ -917,7 +919,7 @@ func handleSearch(e *core.RequestEvent) error {
 	if !ok {
 		return err
 	}
-	hits, err := searchByMeaning(e.App, e.Auth, q, project, limitParam(e, 24, 100))
+	hits, err := searchByMeaningContext(e.Request.Context(), e.App, e.Auth, q, project, limitParam(e, 24, 100))
 	switch {
 	case errors.Is(err, errNoEmbeddings):
 		return e.JSON(http.StatusOK, map[string]any{"enabled": false, "results": []hit{}})

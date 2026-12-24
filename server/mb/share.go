@@ -239,7 +239,7 @@ func (ks *keyStore) close() {
 }
 
 func (ks *keyStore) exists(k string) (bool, error) {
-	if _, ok := knownKeys.Load(k); ok {
+	if knownFresh(k) {
 		return true, nil
 	}
 	if ks.fsys == nil {
@@ -251,7 +251,7 @@ func (ks *keyStore) exists(k string) (bool, error) {
 	}
 	ok, _ := ks.fsys.Exists(k)
 	if ok {
-		knownKeys.Store(k, struct{}{})
+		markKnownKey(k)
 	}
 	return ok, nil
 }
@@ -277,11 +277,30 @@ func (ks *keyStore) srcOf(r *core.Record) (map[string]string, error) {
 	return map[string]string{"key": key, "thumb": thumb, "ver": ver}, nil
 }
 
-// knownKeys holds the storage keys of clean copies and thumbnails seen to exist. Such a file stays while
-// its record lives (pruneCrops keeps the clean copy, a new upload gets a new name, and a deleted record
-// fails the board check first), so the resolver, asked on every image request, checks storage only once
-// per file instead of twice per request (170-860 ms from the home server).
+// knownKeys holds the storage keys of clean copies and thumbnails seen to exist, with the time they
+// were last confirmed. Such a file stays while its record lives (pruneCrops keeps the clean copy, a
+// new upload gets a new name, and a deleted record fails the board check first), so the resolver,
+// asked on every image request, checks storage only once per file per TTL instead of twice per request.
 var knownKeys sync.Map
+
+// knownKeyTTL bounds how long a cached key is trusted without checking storage again, so a file
+// removed from the bucket outside the app heals instead of failing forever.
+const knownKeyTTL = 10 * time.Minute
+
+func markKnownKey(k string) { knownKeys.Store(k, time.Now()) }
+
+func knownFresh(k string) bool {
+	v, ok := knownKeys.Load(k)
+	if !ok {
+		return false
+	}
+	t, ok := v.(time.Time)
+	if !ok || time.Since(t) > knownKeyTTL {
+		knownKeys.Delete(k)
+		return false
+	}
+	return true
+}
 
 // cleaning holds the records whose clean copy a background job is making now.
 var cleaning sync.Map
@@ -293,7 +312,7 @@ func cleanOne(app core.App, fsys *filesystem.System, r *core.Record, stop <-chan
 	if cropOf(r) != nil || r.GetString("image") == "" {
 		return false
 	}
-	if _, ok := knownKeys.Load(key); ok {
+	if knownFresh(key) {
 		return false
 	}
 	if _, busy := cleaning.LoadOrStore(r.Id, true); busy {
@@ -301,7 +320,7 @@ func cleanOne(app core.App, fsys *filesystem.System, r *core.Record, stop <-chan
 	}
 	defer cleaning.Delete(r.Id)
 	if ok, _ := fsys.Exists(key); ok {
-		knownKeys.Store(key, struct{}{})
+		markKnownKey(key)
 		return false
 	}
 	k, err := ensureClean(app, fsys, r, stop)
@@ -312,7 +331,7 @@ func cleanOne(app core.App, fsys *filesystem.System, r *core.Record, stop <-chan
 	if k == "" {
 		return false
 	}
-	knownKeys.Store(k, struct{}{})
+	markKnownKey(k)
 	return true
 }
 
@@ -322,7 +341,7 @@ func cleanOne(app core.App, fsys *filesystem.System, r *core.Record, stop <-chan
 func prepareClean(app core.App, rows []*core.Record) {
 	var todo []*core.Record
 	for _, r := range rows {
-		if _, ok := knownKeys.Load(cropKeyOf(r, fullCrop)); !ok && cropOf(r) == nil && r.GetString("image") != "" {
+		if !knownFresh(cropKeyOf(r, fullCrop)) && cropOf(r) == nil && r.GetString("image") != "" {
 			todo = append(todo, r)
 		}
 	}
@@ -421,9 +440,17 @@ func handlePublicFile(e *core.RequestEvent) error {
 	}
 	if isThumb {
 		thumb := thumbKeyOf(r)
-		_, _ = ensureThumb(e.App, r, e.Request.Context().Done())
-		if ok, _ := fsys.Exists(thumb); ok {
-			key = thumb
+		if knownFresh(thumb) {
+			if ok, _ := fsys.Exists(thumb); ok {
+				key = thumb
+			} else {
+				knownKeys.Delete(thumb)
+			}
+		}
+		if key != thumb {
+			if created, err := ensureThumbFS(fsys, r, e.Request.Context().Done()); err == nil && (created || knownFresh(thumb)) {
+				key = thumb
+			}
 		}
 	}
 	// Browsers may reuse the file for 1 minute without asking, so turning the board private stops

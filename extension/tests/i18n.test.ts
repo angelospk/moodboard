@@ -33,7 +33,7 @@ describe('initLocale', () => {
 		stubBrowser(async () => ({ moodboard_lang: 'en' }));
 		expect(await initLocale()).toBe('en');
 		expect(getLocale()).toBe('en');
-		expect(t('common.cancel')).not.toBe('common.cancel');
+		expect(t('popup.cancel')).not.toBe('popup.cancel');
 	});
 
 	it('ignores a non-string stored value and falls back to the UI language', async () => {
