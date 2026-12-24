@@ -238,11 +238,17 @@ Create an invite code in the admin UI (collection `invites`, `uses_left` ≥ 1) 
 ```bash
 cd server && go test ./...          # rules, invites, routes, MCP, import
 cd web && npm test                  # vitest; builds ../server and runs it: data helpers and realtime
+cd web && npm run test:e2e          # Playwright; builds ../server + web + local mock Gemini (first run: npx playwright install chromium)
 cd extension && npm test            # pure unit tests, no browser
 cd worker && npm test               # Cloudflare Worker
 cd web && npm run check             # svelte-check
 cd extension && npm run check
 ```
+
+`.github/workflows/ci.yml` runs server (`go vet`, `go test -race`), web (`check`, `test`, `build`),
+extension (`check`, `test`, `build`), and Playwright E2E on pull requests and pushes to `main`.
+The E2E suite uses temporary ports and data directories plus a local mock Gemini server and cleans
+them up automatically — no production services, secrets, or external API calls are used.
 
 ## Deploy
 
